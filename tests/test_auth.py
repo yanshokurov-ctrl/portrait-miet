@@ -30,9 +30,27 @@ class AuthManagerTests(unittest.TestCase):
         self.assertEqual(account.role, "admin")
         self.assertTrue(self.auth.has_default_password("admin"))
 
-    def test_passwords_are_not_stored_in_plain_text(self):
-        self.auth.create_user("ivan", "секрет")
+    def test_admin_password_is_not_stored_in_plain_text(self):
+        self.auth.change_admin_password("admin", "секрет")
         self.assertNotIn("секрет", self.users_path.read_text(encoding="utf-8"))
+        self.assertIsNone(self.auth.get_user_password("admin"))
+
+    def test_admin_can_see_user_password(self):
+        self.auth.create_user("ivan", "pass1")
+        self.assertEqual(self.auth.get_user_password("ivan"), "pass1")
+        self.assertIsNone(self.auth.get_user_password("нет такого"))
+        # Пароль сохраняется между запусками
+        reloaded = AuthManager(self.users_path, self.temp / "results")
+        self.assertEqual(reloaded.get_user_password("ivan"), "pass1")
+
+    def test_old_user_without_saved_password(self):
+        # Пользователь из старого users.json: есть только хеш
+        data = json.loads(self.users_path.read_text(encoding="utf-8"))
+        data["users"].append({"login": "old", "password_hash": "x", "role": "user"})
+        self.users_path.write_text(json.dumps(data), encoding="utf-8")
+        reloaded = AuthManager(self.users_path, self.temp / "results")
+        self.assertIn("old", reloaded.list_users())
+        self.assertIsNone(reloaded.get_user_password("old"))
 
     def test_password_length(self):
         validate_password("x" * 12)

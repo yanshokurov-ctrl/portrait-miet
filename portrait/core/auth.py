@@ -37,6 +37,9 @@ class UserAccount:
     login: str
     password_hash: str
     role: str  # "admin" или "user"
+    # Пароль пользователя открытым текстом — чтобы администратор мог его посмотреть.
+    # Хранится только у пользователей; у администратора — только хеш.
+    password: str = ""
 
 
 def hash_password(password: str) -> str:
@@ -72,6 +75,7 @@ class AuthManager:
                     login=item["login"],
                     password_hash=item["password_hash"],
                     role=item["role"],
+                    password=item.get("password", "") if item["role"] == "user" else "",
                 )
                 self._users[account.login] = account
 
@@ -92,6 +96,7 @@ class AuthManager:
                     "login": acc.login,
                     "password_hash": acc.password_hash,
                     "role": acc.role,
+                    **({"password": acc.password} if acc.role == "user" and acc.password else {}),
                 }
                 for acc in self._users.values()
             ]
@@ -140,6 +145,7 @@ class AuthManager:
             login=clean_login,
             password_hash=hash_password(password),
             role="user",
+            password=password,
         )
         self._users[clean_login] = account
         self._save()
@@ -160,6 +166,18 @@ class AuthManager:
             raise AuthError("Администратора удалить нельзя.")
         del self._users[clean_login]
         self._save()
+
+    def get_user_password(self, login: str) -> str | None:
+        """Пароль пользователя для просмотра администратором (изменить его нельзя).
+
+        None — пользователя нет или пароль неизвестен: пользователь создан
+        до того, как пароли начали сохраняться (раньше хранился только хеш).
+        Пароль администратора этим методом не получить.
+        """
+        account = self._users.get(login.strip())
+        if account is None or account.role != "user" or not account.password:
+            return None
+        return account.password
 
     def list_users(self) -> list[str]:
         """Возвращает список логинов всех созданных пользователей."""

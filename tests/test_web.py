@@ -135,7 +135,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("не более 12 символов", page)
         _, page = admin.post("/admin_action", {"action": "create_user", "new_login": "petr", "new_pass": "x" * 12})
         self.assertIn("Пользователь «petr» создан.", page)
-        self.assertIn('<span>petr</span>', page)
+        self.assertIn('<span class="chip-login">petr</span>', page)
         _, page = admin.post("/admin_action", {"action": "change_pass", "admin_pass": "новый"})
         self.assertIn("Пароль администратора изменён.", page)
         _, page = admin.post("/admin_action", {"action": "что-то"})
@@ -167,6 +167,23 @@ class WebTests(unittest.TestCase):
         self.assertIn("не найден", page)
         _, page = admin.post("/admin_action", {"action": "delete_user", "login": "admin"})
         self.assertIn("Администратора удалить нельзя", page)
+
+    def test_admin_sees_user_password_hidden(self):
+        admin, _ = self.login("admin", "admin", "admin")
+        _, page = admin.get("/admin")
+        # Пароль скрыт точками (type="password"), только для чтения и не отправляется формой
+        self.assertIn('class="secret" type="password" value="pass1" readonly', page)
+        self.assertNotIn('name="password" value="pass1"', page)
+        self.assertIn("Показать пароль пользователя ivan", page)
+        # Изменить пароль пользователя через сайт нельзя
+        _, page = admin.post("/admin_action", {"action": "change_user_pass", "login": "ivan", "new_pass": "x"})
+        self.assertIn("Неизвестное действие", page)
+        self.auth.authenticate("ivan", "pass1", expected_role="user")
+
+    def test_static_urls_have_version(self):
+        _, page = Browser(self.base).get("/")
+        self.assertRegex(page, r'href="/static/style\.css\?v=[0-9a-f]{10}"')
+        self.assertRegex(page, r'src="/static/app\.js\?v=[0-9a-f]{10}"')
 
     def test_user_cannot_delete_users(self):
         browser = self.user_ready()
