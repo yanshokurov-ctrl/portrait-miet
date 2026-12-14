@@ -37,7 +37,7 @@
   --chip-active-bg: #111c43;
   --chip-active-text: #fff;
 
-  --radius-pill: 42px;
+  --radius-pill: 34px;
   --text-on-card: #fff;
   --error: #ffb4b4;
   --ok: #9ff0c8;
@@ -167,7 +167,7 @@ main {
   display: block;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: clamp(18px, 1.9vw, 36px);
+  font-size: clamp(16px, 1.5vw, 29px);
   line-height: 1.2;
   color: var(--pill-text);
   background: var(--pill-bg);
@@ -179,21 +179,33 @@ main {
   outline: none;
   transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.12s ease;
 }
+/* Автозаполнение браузера (сохранённые логин и пароль) красит поля в свой голубой цвет.
+   Возвращаем цвета темы: фон рисуем внутренней тенью, цвет текста — через text-fill-color. */
+input.pill:-webkit-autofill,
+input.pill:-webkit-autofill:hover,
+input.pill:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--pill-text);
+  caret-color: var(--pill-text);
+  box-shadow: inset 0 0 0 100px var(--pill-bg), var(--pill-shadow);
+  transition: background-color 100000s ease 0s;
+}
+input.pill:autofill { background: var(--pill-bg); color: var(--pill-text); }
+
 .pill::placeholder { color: var(--pill-text); opacity: 1; }
 .pill:focus::placeholder { color: var(--pill-muted); }
 .pill:focus-visible { box-shadow: var(--pill-shadow), 0 0 0 3px rgba(150, 175, 255, 0.85); }
 
-.pill.w-xl { width: min(570px, 100%); }
-.pill.w-l { width: min(380px, 100%); }
-.pill.w-m { width: min(300px, 100%); }
-.pill.w-s { width: min(230px, 100%); }
+.pill.w-xl { width: min(460px, 100%); }
+.pill.w-l { width: min(310px, 100%); }
+.pill.w-m { width: min(240px, 100%); }
+.pill.w-s { width: min(190px, 100%); }
 
 /* кнопки растягиваются по надписи: ширина из макета — минимальная */
 button.pill, a.pill, summary.pill { cursor: pointer; text-decoration: none; white-space: nowrap; max-width: 100%; }
-button.pill.w-xl, a.pill.w-xl, summary.pill.w-xl { width: auto; min-width: min(570px, 100%); }
-button.pill.w-l, a.pill.w-l { width: auto; min-width: min(380px, 100%); }
-button.pill.w-m, a.pill.w-m { width: auto; min-width: min(300px, 100%); }
-button.pill.w-s, a.pill.w-s { width: auto; min-width: min(230px, 100%); }
+button.pill.w-xl, a.pill.w-xl, summary.pill.w-xl { width: auto; min-width: min(460px, 100%); }
+button.pill.w-l, a.pill.w-l { width: auto; min-width: min(310px, 100%); }
+button.pill.w-m, a.pill.w-m { width: auto; min-width: min(240px, 100%); }
+button.pill.w-s, a.pill.w-s { width: auto; min-width: min(190px, 100%); }
 button.pill:hover, a.pill:hover { filter: brightness(1.06); transform: translateY(-1px); }
 button.pill:active, a.pill:active { transform: translateY(1px); }
 button.pill:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
