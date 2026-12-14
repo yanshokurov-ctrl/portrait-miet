@@ -316,6 +316,12 @@ class RunTests(unittest.TestCase):
         self.assertIn("Пользователь «petr» удалён.", console.text)
         self.assertEqual(self.auth.list_users(), ["ivan"])
 
+    def test_admin_shows_user_password(self):
+        code, console = self.run_console(["1", "admin", "admin", "5", "ivan", "5", "нет такого", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn("Пароль пользователя «ivan»: pass1", console.text)
+        self.assertIn("! Пользователь «нет такого» не найден.", console.text)
+
     def test_bad_source_stops_with_message(self):
         code, console = self.run_console([], methods_folder=Path(self.temp_dir.name) / "нет такой папки")
         self.assertEqual(code, 1)

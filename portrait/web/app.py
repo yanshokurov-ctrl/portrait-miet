@@ -111,9 +111,10 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self) -> None:
-        path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
         if path.startswith("/static/"):
-            self._send_static(path.removeprefix("/static/"))
+            self._send_static(path.removeprefix("/static/"), versioned="v=" in parsed.query)
             return
         with self.lock:
             self._route_get(path)
@@ -201,7 +202,8 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
     def _render_admin(self, admin: dict, message: str = "", error: str = "") -> None:
         if not error and self.auth.has_default_password(admin["login"]):
             error = "У администратора стандартный пароль. Смените его."
-        self._html(pages.admin_page(admin["login"], self.auth.list_users(), self.auth.read_results_table(),
+        users = [(login, self.auth.get_user_password(login)) for login in self.auth.list_users()]
+        self._html(pages.admin_page(admin["login"], users, self.auth.read_results_table(),
                                     message, error))
 
     def _handle_admin_action(self, admin: dict, form: dict[str, list[str]]) -> None:
@@ -354,8 +356,12 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
 
     # -- статические файлы --------------------------------------------------
 
-    def _send_static(self, name: str) -> None:
-        """Отдаёт файл из static/ — только по имени, без подпапок и «..»."""
+    def _send_static(self, name: str, versioned: bool = False) -> None:
+        """Отдаёт файл из static/ — только по имени, без подпапок и «..».
+
+        Адрес с версией (?v=…, см. pages.static_url) браузер кеширует надолго: при изменении
+        файла меняется и адрес. Без версии браузер каждый раз сверяется с сервером.
+        """
         if "/" in name or "\\" in name or name.startswith("."):
             self._html(pages.error_page("Такой страницы нет."), status=404)
             return
@@ -364,7 +370,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             self._html(pages.error_page("Такой страницы нет."), status=404)
             return
         content_type = STATIC_TYPES.get(file_path.suffix) or mimetypes.guess_type(name)[0] or "application/octet-stream"
-        self._send(200, file_path.read_bytes(), content_type, {"Cache-Control": "max-age=3600"})
+        self._send(200, file_path.read_bytes(), content_type, {"Cache-Control": "max-age=31536000, immutable" if versioned else "no-cache"})
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8000,

@@ -235,7 +235,8 @@ def login(auth: AuthManager, role: str, input_fn: InputFn, print_fn: PrintFn) ->
 
 def run_admin_menu(admin: UserAccount, auth: AuthManager,
                    input_fn: InputFn, print_fn: PrintFn) -> int:
-    """Меню администратора: создание и удаление пользователей, смена пароля, таблица ответов для Excel."""
+    """Меню администратора: создание и удаление пользователей, просмотр их паролей,
+    смена своего пароля, таблица ответов для Excel."""
     if auth.has_default_password(admin.login):
         print_fn("! У администратора стандартный пароль. Смените его (пункт 2).")
 
@@ -247,6 +248,7 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
         print_fn(f"  2 — Изменить пароль администратора (не более {MAX_PASSWORD_LENGTH} символов)")
         print_fn("  3 — Список пользователей и файл ответов для Excel")
         print_fn("  4 — Удалить пользователя")
+        print_fn("  5 — Показать пароль пользователя")
         print_fn("  0 — Выйти из программы")
         print_fn(SEPARATOR)
 
@@ -282,10 +284,20 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
                     print_fn(f"Пользователь «{login_to_delete}» удалён. Его сохранённые ответы остались в таблице.")
                 else:
                     print_fn("Удаление отменено.")
+            elif choice == "5":
+                login_to_show = input_fn("Логин пользователя: ").strip()
+                if login_to_show not in auth.list_users():
+                    print_fn(f"! Пользователь «{login_to_show}» не найден.")
+                    continue
+                password = auth.get_user_password(login_to_show)
+                if password is None:
+                    print_fn("Пароль не сохранён: пользователь создан до того, как пароли начали сохраняться.")
+                else:
+                    print_fn(f"Пароль пользователя «{login_to_show}»: {password}")
             elif choice == "0":
                 return 0
             else:
-                print_fn("! Неизвестная команда. Введите 1, 2, 3, 4 или 0.")
+                print_fn("! Неизвестная команда. Введите 1, 2, 3, 4, 5 или 0.")
         except AuthError as error:
             print_fn(f"! Ошибка: {error}")
         except (EOFError, KeyboardInterrupt):

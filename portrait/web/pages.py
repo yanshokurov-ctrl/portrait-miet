@@ -9,7 +9,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
+from functools import cache
+from pathlib import Path
 
 from portrait.core.auth import MAX_PASSWORD_LENGTH
 from portrait.core.collector import STATUS_TITLES, format_number
@@ -20,6 +23,19 @@ from portrait.core.models import Answer, MethodResult, Question, QuestionType, S
 LONG_QUESTION = 110
 # Сколько последних строк таблицы ответов показывать администратору на странице
 ADMIN_TABLE_ROWS = 300
+
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+@cache
+def static_url(name: str) -> str:
+    """Адрес файла из static/ с версией по содержимому: «/static/style.css?v=1a2b3c4d».
+
+    Когда файл меняется, меняется и адрес, поэтому браузер не покажет старые стили из кеша.
+    """
+    digest = hashlib.sha256((STATIC_DIR / name).read_bytes()).hexdigest()[:10]
+    return f"/static/{name}?v={digest}"
 
 
 def esc(value: object) -> str:
@@ -43,7 +59,7 @@ def layout(title: str, body: str, logged_in: bool = False) -> str:
   <title>{esc(title)} — Портрет личности</title>
   <script>try {{ document.documentElement.dataset.theme = localStorage.getItem("theme") || "light"; }} catch (e) {{}}</script>
   <link rel="preload" href="/static/unbounded-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="{static_url('style.css')}">
 </head>
 <body>
   <header class="topbar">
@@ -51,12 +67,12 @@ def layout(title: str, body: str, logged_in: bool = False) -> str:
       <button class="ghost" id="theme-toggle" type="button">Тёмные поля</button>
       {logout}
     </div>
-    <img class="logo" src="/static/miet_logo.png" alt="МИЭТ — Национальный исследовательский университет">
+    <img class="logo" src="{static_url('miet_logo.png')}" alt="МИЭТ — Национальный исследовательский университет">
   </header>
   <main>
 {body}
   </main>
-  <script src="/static/app.js"></script>
+  <script src="{static_url('app.js')}"></script>
 </body>
 </html>"""
 
@@ -287,20 +303,46 @@ def result_page(results: list[MethodResult], need: int) -> str:
 # ---------------------------------------------------------------------------
 
 
-def admin_page(admin_login: str, users: list[str], table: tuple[list[str], list[list[str]]],
-               message: str = "", error: str = "") -> str:
-    """Панель администратора: пользователи, пароль, ответы и выгрузка для Excel."""
-    # У каждого пользователя — кнопка удаления (с подтверждением в браузере)
-    chips = "".join(
-        f'<form class="chip" method="post" action="/admin_action" '
+# Иконка «глаз» для кнопки показа пароля
+EYE_ICON = ('<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" '
+            'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>')
+
+
+def _user_chip(login: str, password: str | None) -> str:
+    """Пользователь в панели администратора: логин, пароль под точками, «глаз», удаление.
+
+    Пароль только для просмотра: поле readonly и без name, на сервер оно не отправляется.
+    """
+    if password is None:
+        secret = ('<span class="secret-missing" title="Пользователь создан до того, как пароли '
+                  'начали сохраняться">пароль не сохранён</span>')
+    else:
+        secret = (f'<input class="secret" type="password" value="{esc(password)}" readonly '
+                  f'size="{max(len(password), 4)}" aria-label="Пароль пользователя {esc(login)}">'
+                  f'<button class="chip-icon reveal" type="button" title="Показать пароль" '
+                  f'aria-label="Показать пароль пользователя {esc(login)}" aria-pressed="false">{EYE_ICON}</button>')
+    return (
+        f'<div class="chip">'
+        f'<span class="chip-login">{esc(login)}</span>{secret}'
+        f'<form class="chip-form" method="post" action="/admin_action" '
         f'data-confirm="Удалить пользователя «{esc(login)}»? Войти под этим логином будет нельзя.">'
         f'<input type="hidden" name="action" value="delete_user">'
         f'<input type="hidden" name="login" value="{esc(login)}">'
-        f'<span>{esc(login)}</span>'
-        f'<button class="chip-delete" type="submit" title="Удалить пользователя {esc(login)}" '
+        f'<button class="chip-icon chip-delete" type="submit" title="Удалить пользователя" '
         f'aria-label="Удалить пользователя {esc(login)}">✕</button></form>'
-        for login in users
-    ) or '<span class="hint">пока нет</span>'
+        f'</div>'
+    )
+
+
+def admin_page(admin_login: str, users: list[tuple[str, str | None]], table: tuple[list[str], list[list[str]]],
+               message: str = "", error: str = "") -> str:
+    """Панель администратора: пользователи, пароль, ответы и выгрузка для Excel.
+
+    users — пары (логин, пароль); пароль None, если он не сохранён.
+    """
+    chips = "".join(_user_chip(login, password) for login, password in users) \
+        or '<span class="hint">пока нет</span>'
 
     header, rows = table
     if rows:
@@ -342,7 +384,7 @@ def admin_page(admin_login: str, users: list[str], table: tuple[list[str], list[
       <div class="panel">
         <h2>Пользователи ({len(users)})</h2>
         <div class="chips">{chips}</div>
-        <p class="hint">Удалённый пользователь больше не сможет войти. Его сохранённые ответы остаются в таблице.</p>
+        <p class="hint">Пароль скрыт точками — нажмите на «глаз», чтобы его увидеть. Изменить пароль пользователя нельзя.<br>Удалённый пользователь больше не сможет войти. Его сохранённые ответы остаются в таблице.</p>
       </div>
       <div class="panel">
         <h2>Ответы пользователей</h2>

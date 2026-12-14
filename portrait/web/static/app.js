@@ -25,6 +25,17 @@
     });
   });
 
+  // Показ пароля пользователя в панели администратора: точки ⇄ текст (изменить нельзя — поле readonly)
+  document.querySelectorAll("button.reveal").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var field = btn.previousElementSibling;
+      var show = field.type === "password";
+      field.type = show ? "text" : "password";
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      btn.title = show ? "Скрыть пароль" : "Показать пароль";
+    });
+  });
+
   // Выбор методик: счётчик «Выбрано N из 2», лишние варианты блокируются
   var form = document.getElementById("methods-form");
   if (form) {

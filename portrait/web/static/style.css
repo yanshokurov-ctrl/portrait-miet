@@ -347,7 +347,7 @@ details.results[open] > summary { margin-bottom: 26px; }
   font-family: var(--font-display);
   font-weight: 600;
   font-size: 13px;
-  padding: 8px 14px;
+  padding: 8px 12px 8px 16px;
   border-radius: 999px;
   background: var(--pill-bg);
   color: var(--pill-text);
@@ -356,21 +356,47 @@ details.results[open] > summary { margin-bottom: 26px; }
   gap: 8px;
   margin: 0;
 }
-.chip-delete {
-  width: 22px;
-  height: 22px;
+.chip-form { display: contents; }
+
+/* пароль пользователя: точками, только для чтения */
+.secret {
+  font: inherit;
+  font-family: var(--font-text);
+  font-weight: 600;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-left: 1px solid var(--chip-border);
+  padding: 0 0 0 10px;
+  margin-left: 2px;
+  min-width: 4ch;
+  outline: none;
+}
+.secret:focus-visible { outline: 2px solid #6f8dff; outline-offset: 2px; border-radius: 4px; }
+.secret-missing { font-family: var(--font-text); font-weight: 400; font-size: 12px; opacity: 0.6;
+                  border-left: 1px solid var(--chip-border); padding-left: 10px; }
+
+/* кнопки внутри «таблетки» пользователя: фон сливается с фоном таблетки */
+.chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
   padding: 0;
   border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.12);
+  background: transparent;
   color: inherit;
-  font-size: 11px;
-  line-height: 22px;
+  opacity: 0.6;
+  font-size: 10px;
+  line-height: 1;
   cursor: pointer;
 }
-[data-theme="dark"] .chip-delete { background: rgba(255, 255, 255, 0.14); }
-.chip-delete:hover { background: #d93b3b; color: #fff; }
-.chip-delete:focus-visible { outline: 2px solid #6f8dff; outline-offset: 2px; }
+.chip-icon.reveal { width: 16px; height: 16px; }
+.chip-icon:hover { opacity: 1; }
+.chip-icon.reveal[aria-pressed="true"] { opacity: 1; color: #4f6fe8; }
+.chip-delete:hover { color: #e04646; }
+.chip-icon:focus-visible { outline: 2px solid #6f8dff; outline-offset: 2px; border-radius: 3px; opacity: 1; }
 
 .table-wrap { width: 100%; overflow: auto; max-height: 460px; border-radius: 22px; background: var(--pill-bg); box-shadow: var(--pill-shadow); }
 .table { width: 100%; border-collapse: collapse; font-size: 14px; color: var(--pill-text); }
