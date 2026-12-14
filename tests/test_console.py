@@ -28,8 +28,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "methods"
 FULL_INPUT = ["1", "2", "3", "1", "4", "3", "2", "1", "Взвешиваю за и против"]
 FINISH = "з"
 
-# Вход пользователем ivan и выбор методик 1 и 2 (m01 и m02 — первые 6 ответов FULL_INPUT)
-USER_LOGIN = ["2", "ivan", "pass1"]
+# Вход пользователем ivan, анкета (ФИО, группа) и выбор методик 1 и 2 (m01 и m02 — первые 6 ответов FULL_INPUT)
+USER_LOGIN = ["2", "ivan", "pass1", "Иванов Иван", "ПИ-21"]
 USER_INPUT = USER_LOGIN + ["1 2"] + FULL_INPUT[:6] + [FINISH]
 
 
@@ -240,7 +240,7 @@ class RunTests(unittest.TestCase):
         # Ответы попали в таблицу для Excel: заголовок и по строке на методику
         rows = self.auth.excel_path.read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(len(rows), 3)
-        self.assertTrue(all(";ivan;" in row for row in rows[1:]))
+        self.assertTrue(all(";ivan;Иванов Иван;ПИ-21;" in row for row in rows[1:]))
 
     def test_results_shown_only_on_request(self):
         code, console = self.run_console(USER_INPUT + ["н"])
@@ -253,6 +253,11 @@ class RunTests(unittest.TestCase):
         self.assertIn("Результат не сохранён", console.text)
         self.assertFalse(self.out.exists())
         self.assertFalse(self.auth.excel_path.exists())
+
+    def test_empty_profile_asks_again(self):
+        code, console = self.run_console(USER_LOGIN[:3] + ["", "Иванов Иван", " ", "ПИ-21"] + USER_INPUT[5:])
+        self.assertEqual(code, 0)
+        self.assertEqual(console.text.count("! Поле нужно заполнить."), 2)
 
     def test_interrupted_on_method_selection(self):
         code, console = self.run_console(USER_LOGIN)

@@ -313,11 +313,27 @@ def select_methods(all_methods: list[MethodBlock], input_fn: InputFn, print_fn: 
         return [all_methods[number - 1] for number in sorted(numbers)]
 
 
+def ask_profile(input_fn: InputFn, print_fn: PrintFn) -> tuple[str, str]:
+    """Анкета пользователя: ФИО и группа (обе обязательны). Они попадают в таблицу для Excel.
+
+    Если ввод закрыт (Ctrl+C, конец ввода) — EOFError уходит вызывающему.
+    """
+    def ask(prompt: str) -> str:
+        while True:
+            value = " ".join(input_fn(prompt).split())
+            if value:
+                return value
+            print_fn("! Поле нужно заполнить.")
+
+    return ask("ФИО: "), ask("Группа: ")
+
+
 def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBlock],
              out_path: str | Path, respondent_id: str | None,
              input_fn: InputFn, print_fn: PrintFn) -> int:
-    """Сценарий пользователя: выбор 2 методик → опрос → сохранение → показ результатов по желанию."""
+    """Сценарий пользователя: анкета → выбор 2 методик → опрос → сохранение → результаты по желанию."""
     try:
+        full_name, group = ask_profile(input_fn, print_fn)
         selected = select_methods(all_methods, input_fn, print_fn)
     except (EOFError, KeyboardInterrupt):
         print_fn("")
@@ -342,7 +358,7 @@ def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBl
     selected_ids = [method.id for method in selected]
 
     try:
-        auth.save_user_result(account.login, portrait)
+        auth.save_user_result(account.login, portrait, full_name, group)
         Path(out_path).write_text(portrait.to_json() + "\n", encoding="utf-8")
     except OSError as error:
         print_fn("")

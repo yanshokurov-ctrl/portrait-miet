@@ -1,0 +1,354 @@
+"""HTML-страницы сайта «Портрет личности».
+
+Здесь только разметка: функции получают готовые данные и возвращают HTML-строку.
+Что показывать и когда — решает обработчик запросов в app.py.
+Оформление — в static/style.css (по макету МИЭТ), мелкие улучшения — в static/app.js.
+
+Все строки, пришедшие от пользователя или из методик, экранируются через esc().
+"""
+
+from __future__ import annotations
+
+import html
+
+from portrait.core.auth import MAX_PASSWORD_LENGTH
+from portrait.core.collector import STATUS_TITLES, format_number
+from portrait.core.contracts import MethodBlock
+from portrait.core.models import Answer, MethodResult, Question, QuestionType, Status
+
+# Вопрос длиннее этого числа символов показывается мелким шрифтом
+LONG_QUESTION = 110
+# Сколько последних строк таблицы ответов показывать администратору на странице
+ADMIN_TABLE_ROWS = 300
+
+
+def esc(value: object) -> str:
+    """Экранирует текст для вставки в HTML."""
+    return html.escape(str(value), quote=True)
+
+
+# ---------------------------------------------------------------------------
+# Каркас страницы
+# ---------------------------------------------------------------------------
+
+
+def layout(title: str, body: str, logged_in: bool = False) -> str:
+    """Общий каркас: фон, логотип МИЭТ, переключатель темы, кнопка выхода."""
+    logout = '<a class="ghost" href="/logout">Выйти</a>' if logged_in else ""
+    return f"""<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{esc(title)} — Портрет личности</title>
+  <script>try {{ document.documentElement.dataset.theme = localStorage.getItem("theme") || "light"; }} catch (e) {{}}</script>
+  <link rel="preload" href="/static/unbounded-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="ghost" id="theme-toggle" type="button">Тёмные поля</button>
+      {logout}
+    </div>
+    <img class="logo" src="/static/miet_logo.png" alt="МИЭТ — Национальный исследовательский университет">
+  </header>
+  <main>
+{body}
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>"""
+
+
+def messages(message: str = "", error: str = "") -> str:
+    """Плашки с сообщением об успехе и об ошибке."""
+    parts = []
+    if error:
+        parts.append(f'<div class="msg err" role="alert">{esc(error)}</div>')
+    if message:
+        parts.append(f'<div class="msg ok" role="status">{esc(message)}</div>')
+    return "".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Вход и анкета
+# ---------------------------------------------------------------------------
+
+
+def login_page(error: str = "", role: str = "user") -> str:
+    """Вход: выбор роли, логин, пароль, «Продолжить»."""
+    user_checked = "checked" if role != "admin" else ""
+    admin_checked = "checked" if role == "admin" else ""
+    body = f"""
+    <form class="card" method="post" action="/login">
+      <h1 class="card-title">Портрет личности</h1>
+      <div class="segmented" role="radiogroup" aria-label="Роль">
+        <input type="radio" id="role-user" name="role" value="user" {user_checked}>
+        <label for="role-user">Пользователь</label>
+        <input type="radio" id="role-admin" name="role" value="admin" {admin_checked}>
+        <label for="role-admin">Администратор</label>
+      </div>
+      {messages(error=error)}
+      <input class="pill w-xl" name="login" placeholder="Логин" aria-label="Логин" required autocomplete="username">
+      <input class="pill w-l" name="password" type="password" placeholder="Пароль" aria-label="Пароль"
+             maxlength="{MAX_PASSWORD_LENGTH}" required autocomplete="current-password">
+      <button class="pill w-m" type="submit" style="margin-top: 30px">Продолжить</button>
+      <p class="hint">Логин и пароль пользователю выдаёт администратор.<br>
+        Первый вход администратора: <b>admin</b> / <b>admin</b>.</p>
+    </form>"""
+    return layout("Вход", body)
+
+
+def profile_page(full_name: str = "", group: str = "", error: str = "") -> str:
+    """Анкета пользователя — ФИО и группа, как на макете."""
+    body = f"""
+    <form class="card" method="post" action="/profile">
+      {messages(error=error)}
+      <input class="pill w-xl" name="full_name" placeholder="ФИО" aria-label="ФИО" value="{esc(full_name)}"
+             maxlength="120" required autocomplete="name">
+      <input class="pill w-l" name="group" placeholder="Группа" aria-label="Группа" value="{esc(group)}"
+             maxlength="40" required>
+      <button class="pill w-m" type="submit" style="margin-top: 80px">Продолжить</button>
+    </form>"""
+    return layout("Анкета", body, logged_in=True)
+
+
+# ---------------------------------------------------------------------------
+# Выбор методик
+# ---------------------------------------------------------------------------
+
+
+def select_page(methods: list[MethodBlock], need: int, error: str = "") -> str:
+    """Список всех методик; выбрать нужно ровно need штук."""
+    items = "\n".join(
+        f'<label class="option"><input type="checkbox" name="method_id" value="{esc(m.id)}">'
+        f'<span>{esc(m.name)}</span></label>'
+        for m in methods
+    )
+    body = f"""
+    <form class="card wide" id="methods-form" method="post" action="/start_survey" data-need="{need}">
+      <h1 class="card-title">Выберите {need} методики</h1>
+      <p class="card-subtitle">Отметьте ровно {need} методики, которые хотите пройти</p>
+      {messages(error=error)}
+      <div class="panel"><div class="methods">{items}</div></div>
+      <div class="counter" id="methods-counter" aria-live="polite"></div>
+      <button class="pill w-m" type="submit">Начать</button>
+    </form>"""
+    return layout("Выбор методик", body, logged_in=True)
+
+
+# ---------------------------------------------------------------------------
+# Опрос
+# ---------------------------------------------------------------------------
+
+
+def _progress(text: str, done: int, total: int) -> str:
+    percent = 0 if not total else round(100 * done / total)
+    return f"""
+      <div class="stack" style="gap: 10px">
+        <div class="progress">{esc(text)}</div>
+        <div class="bar" role="progressbar" aria-valuenow="{percent}" aria-valuemin="0" aria-valuemax="100">
+          <span style="width: {percent}%"></span></div>
+      </div>"""
+
+
+def intro_page(number: int, total: int, instruction: str, can_go_back: bool, done: int, all_questions: int) -> str:
+    """Перед каждой методикой — «Методика N из M» и инструкция (название по ТЗ не показывается)."""
+    back = '<button class="pill w-s small" name="action" value="back" type="submit" formnovalidate>назад</button>' \
+        if can_go_back else ""
+    text = instruction or "Отвечайте на вопросы честно: правильных и неправильных ответов нет."
+    body = f"""
+    <form class="card wide" method="post" action="/answer">
+      {_progress(f"Методика {number} из {total}", done, all_questions)}
+      <div class="panel">
+        <h2 class="card-title">Инструкция</h2>
+        <div class="instruction">{esc(text)}</div>
+      </div>
+      <div class="row">
+        {back}
+        <button class="pill w-s small" name="action" value="start" type="submit">начать</button>
+      </div>
+    </form>"""
+    return layout(f"Методика {number} из {total}", body, logged_in=True)
+
+
+def _answer_inputs(question: Question, previous: Answer | None) -> str:
+    """Поле ответа: варианты-«таблетки» или строка для числа/текста. Прежний ответ подставлен."""
+    old = None if previous is None or previous.skipped else previous.value
+    if question.options:
+        return "\n".join(
+            f'<label class="option"><input type="radio" name="answer" value="{number}" required'
+            f'{" checked" if old is not None and option.value == old else ""}>'
+            f'<span>{esc(option.label)}</span></label>'
+            for number, option in enumerate(question.options, start=1)
+        )
+    value = "" if old is None else esc(old)
+    if question.type == QuestionType.NUMBER:
+        return (f'<input class="answer-input" name="answer" inputmode="decimal" placeholder="Введите число" '
+                f'value="{value}" required autofocus aria-label="Ответ">')
+    return (f'<input class="answer-input" name="answer" placeholder="Введите ответ" value="{value}" '
+            f'required autofocus aria-label="Ответ">')
+
+
+def question_page(question: Question, previous: Answer | None, method_number: int, method_total: int,
+                  question_number: int, question_total: int, done: int, all_questions: int,
+                  can_go_back: bool, error: str = "") -> str:
+    """Вопрос, ответ и кнопки «назад» / «дальше» — как на макете."""
+    long_class = " long" if len(question.text) > LONG_QUESTION else ""
+    back = ('<button class="pill w-s small" name="action" value="back" type="submit" formnovalidate>назад</button>'
+            if can_go_back else "")
+    body = f"""
+    <form class="card wide" method="post" action="/answer">
+      {_progress(f"Методика {method_number} из {method_total} · вопрос {question_number} из {question_total}",
+                 done, all_questions)}
+      <div class="panel">
+        <div class="pill question{long_class}">{esc(question.text)}</div>
+        {messages(error=error)}
+        <div class="answer-box">{_answer_inputs(question, previous)}</div>
+      </div>
+      <div class="row">
+        {back}
+        <button class="pill w-s small" name="action" value="next" type="submit">дальше</button>
+      </div>
+    </form>"""
+    return layout("Опрос", body, logged_in=True)
+
+
+def end_page(total_questions: int) -> str:
+    """Все вопросы пройдены: можно вернуться назад или завершить опрос."""
+    body = f"""
+    <form class="card medium" method="post" action="/answer">
+      {_progress("Все методики пройдены", total_questions, total_questions)}
+      <div class="panel">
+        <h2 class="card-title">Все методики пройдены</h2>
+        <p class="instruction" style="text-align: center">Можно вернуться и изменить ответы
+          или завершить опрос — после этого ответы сохранятся.</p>
+      </div>
+      <div class="row">
+        <button class="pill w-s small" name="action" value="back" type="submit">назад</button>
+        <button class="pill w-m small" name="action" value="finish" type="submit">завершить</button>
+      </div>
+    </form>"""
+    return layout("Опрос пройден", body, logged_in=True)
+
+
+# ---------------------------------------------------------------------------
+# Результаты
+# ---------------------------------------------------------------------------
+
+
+def _result_card(result: MethodResult) -> str:
+    rows = "".join(
+        f'<tr><td>{esc(score.scale)}</td><td class="num">{esc(format_number(score.raw))}</td>'
+        f'<td class="lvl">{esc(score.level or "")}</td></tr>'
+        for score in result.scores
+    )
+    meta = STATUS_TITLES[result.status]
+    if result.total:
+        meta += f", отвечено {result.answered} из {result.total}"
+    extra = ""
+    if result.interpretation:
+        extra += f"<p>{esc(result.interpretation)}</p>"
+    if result.status == Status.PARTIAL:
+        extra += "<p>Часть вопросов пропущена — результат приблизительный.</p>"
+    if result.status in (Status.ERROR, Status.NO_DATA):
+        extra += "".join(f"<p>Причина: {esc(error)}</p>" for error in result.errors)
+    table = f'<table class="scores">{rows}</table>' if rows else ""
+    return f"""
+        <div class="result">
+          <h3>{esc(result.method_name)}</h3>
+          <div class="meta">{esc(meta)}</div>
+          {table}{extra}
+        </div>"""
+
+
+def result_page(results: list[MethodResult], need: int) -> str:
+    """Опрос завершён; результаты открываются по кнопке — если пользователь захочет."""
+    cards = "".join(_result_card(result) for result in results)
+    body = f"""
+    <div class="card medium">
+      <h1 class="card-title">Опрос завершён</h1>
+      <div class="msg ok">Ваши ответы сохранены</div>
+      <details class="results">
+        <summary class="pill w-xl small">Посмотреть результаты</summary>
+        {cards}
+      </details>
+      <div class="row">
+        <a class="pill w-l small" href="/select">Пройти ещё {need} методики</a>
+        <a class="pill w-s small" href="/logout">выйти</a>
+      </div>
+    </div>"""
+    return layout("Результаты", body, logged_in=True)
+
+
+# ---------------------------------------------------------------------------
+# Администратор
+# ---------------------------------------------------------------------------
+
+
+def admin_page(admin_login: str, users: list[str], table: tuple[list[str], list[list[str]]],
+               message: str = "", error: str = "") -> str:
+    """Панель администратора: пользователи, пароль, ответы и выгрузка для Excel."""
+    chips = "".join(f'<span class="chip">{esc(login)}</span>' for login in users) \
+        or '<span class="hint">пока нет</span>'
+
+    header, rows = table
+    if rows:
+        shown = rows[-ADMIN_TABLE_ROWS:]
+        head_html = "".join(f"<th>{esc(cell)}</th>" for cell in header)
+        rows_html = "".join("<tr>" + "".join(f"<td>{esc(cell)}</td>" for cell in row) + "</tr>"
+                            for row in reversed(shown))
+        note = (f'<p class="hint">Показаны последние {len(shown)} строк из {len(rows)}.</p>'
+                if len(rows) > len(shown) else "")
+        answers = f"""<div class="table-wrap"><table class="table"><thead><tr>{head_html}</tr></thead>
+          <tbody>{rows_html}</tbody></table></div>{note}"""
+    else:
+        answers = '<p class="hint">Ответов пока нет: они появятся после первого прохождения.</p>'
+
+    body = f"""
+    <div class="card wide">
+      <h1 class="card-title">Панель администратора</h1>
+      <p class="card-subtitle">Вы вошли как {esc(admin_login)}</p>
+      {messages(message, error)}
+      <div class="grid2">
+        <form class="panel" method="post" action="/admin_action">
+          <input type="hidden" name="action" value="create_user">
+          <h2>Создать пользователя</h2>
+          <input class="pill w-xl" name="new_login" placeholder="Логин" aria-label="Логин пользователя" required>
+          <input class="pill w-xl" name="new_pass" placeholder="Пароль" aria-label="Пароль пользователя"
+                 maxlength="{MAX_PASSWORD_LENGTH}" required autocomplete="off">
+          <button class="pill w-m" type="submit">Создать</button>
+        </form>
+        <form class="panel" method="post" action="/admin_action">
+          <input type="hidden" name="action" value="change_pass">
+          <h2>Сменить личный пароль</h2>
+          <input class="pill w-xl" name="admin_pass" type="password" placeholder="Новый пароль"
+                 aria-label="Новый пароль администратора" maxlength="{MAX_PASSWORD_LENGTH}" required
+                 autocomplete="new-password">
+          <p class="hint">Не более {MAX_PASSWORD_LENGTH} символов</p>
+          <button class="pill w-m" type="submit">Сохранить</button>
+        </form>
+      </div>
+      <div class="panel">
+        <h2>Пользователи ({len(users)})</h2>
+        <div class="chips">{chips}</div>
+      </div>
+      <div class="panel">
+        <h2>Ответы пользователей</h2>
+        {answers}
+        <a class="pill w-l small" href="/export_csv">Скачать для Excel</a>
+      </div>
+    </div>"""
+    return layout("Панель администратора", body, logged_in=True)
+
+
+def error_page(error: str) -> str:
+    """Страница ошибки сервера (например, не найдена папка с методиками)."""
+    body = f"""
+    <div class="card">
+      <h1 class="card-title">Что-то пошло не так</h1>
+      {messages(error=error)}
+      <a class="pill w-m small" href="/">На главную</a>
+    </div>"""
+    return layout("Ошибка", body)

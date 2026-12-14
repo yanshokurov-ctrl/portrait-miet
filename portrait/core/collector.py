@@ -148,7 +148,7 @@ def validate_result(result: object) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _format_number(value: int | float) -> str:
+def format_number(value: int | float) -> str:
     """6.0 → «6», 7.25 → «7.25»."""
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
@@ -196,7 +196,7 @@ def to_text(portrait: Portrait, method_ids: Collection[str] | None = None) -> st
 
         for score in result.scores:
             level = f" (уровень: {score.level})" if score.level else ""
-            lines.append(f"   {score.scale}: {_format_number(score.raw)}{level}")
+            lines.append(f"   {score.scale}: {format_number(score.raw)}{level}")
         if result.interpretation:
             lines.append(f"   {result.interpretation}")
         if result.status == Status.PARTIAL:
