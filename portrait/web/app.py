@@ -42,7 +42,7 @@ MAX_FORM_BYTES = 64 * 1024  # формы на сайте маленькие; б�
 
 # Типы файлов, которых может не быть в системной таблице mimetypes
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                ".woff2": "font/woff2", ".png": "image/png", ".txt": "text/plain; charset=utf-8"}
+                ".woff2": "font/woff2", ".png": "image/png", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8"}
 
 
 class PortraitWebHandler(BaseHTTPRequestHandler):

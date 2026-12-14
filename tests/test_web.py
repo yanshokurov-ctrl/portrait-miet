@@ -96,12 +96,12 @@ class WebTests(unittest.TestCase):
         self.assertIn("Пользователь", page)
         self.assertIn("Администратор", page)
         self.assertIn("Продолжить", page)
-        self.assertIn("/static/miet_logo.png", page)
+        self.assertIn("/static/miet_logo.svg", page)
 
     def test_static_files(self):
         browser = Browser(self.base)
         for name, content_type in (("style.css", "text/css"), ("app.js", "text/javascript"),
-                                   ("miet_logo.png", "image/png"), ("unbounded-cyrillic.woff2", "font/woff2")):
+                                   ("miet_logo.svg", "image/svg+xml"), ("unbounded-cyrillic.woff2", "font/woff2")):
             with browser.opener.open(f"{self.base}/static/{name}", timeout=5) as response:
                 self.assertEqual(response.status, 200, name)
                 self.assertTrue(response.headers["Content-Type"].startswith(content_type), name)
