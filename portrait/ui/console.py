@@ -6,7 +6,7 @@
 
 Роли:
 - администратор входит под личным паролем (не более 12 символов, можно сменить),
-  создаёт пользователей (придумывает логин и пароль) и получает таблицу
+  создаёт пользователей (придумывает логин и пароль), удаляет их и получает таблицу
   ответов пользователей для Excel;
 - пользователь входит под логином, который создал администратор, выбирает
   ровно 2 методики из всех, проходит их и по желанию смотрит свои результаты.
@@ -235,7 +235,7 @@ def login(auth: AuthManager, role: str, input_fn: InputFn, print_fn: PrintFn) ->
 
 def run_admin_menu(admin: UserAccount, auth: AuthManager,
                    input_fn: InputFn, print_fn: PrintFn) -> int:
-    """Меню администратора: создание пользователей, смена пароля, таблица ответов для Excel."""
+    """Меню администратора: создание и удаление пользователей, смена пароля, таблица ответов для Excel."""
     if auth.has_default_password(admin.login):
         print_fn("! У администратора стандартный пароль. Смените его (пункт 2).")
 
@@ -246,6 +246,7 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
         print_fn("  1 — Создать нового пользователя (логин и пароль)")
         print_fn(f"  2 — Изменить пароль администратора (не более {MAX_PASSWORD_LENGTH} символов)")
         print_fn("  3 — Список пользователей и файл ответов для Excel")
+        print_fn("  4 — Удалить пользователя")
         print_fn("  0 — Выйти из программы")
         print_fn(SEPARATOR)
 
@@ -268,10 +269,23 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
                     print_fn(f"Таблица ответов для Excel: {excel_file.resolve()}")
                 else:
                     print_fn("Ответов пока нет: таблица для Excel появится после первого прохождения.")
+            elif choice == "4":
+                users = auth.list_users()
+                if not users:
+                    print_fn("Пользователей пока нет.")
+                    continue
+                print_fn(f"Пользователи: {', '.join(users)}")
+                login_to_delete = input_fn("Логин пользователя, которого нужно удалить: ").strip()
+                answer = input_fn(f"Удалить «{login_to_delete}»? Войти под ним будет нельзя (д/н): ")
+                if answer.strip().lower() in ("д", "да", "y", "yes"):
+                    auth.delete_user(login_to_delete)
+                    print_fn(f"Пользователь «{login_to_delete}» удалён. Его сохранённые ответы остались в таблице.")
+                else:
+                    print_fn("Удаление отменено.")
             elif choice == "0":
                 return 0
             else:
-                print_fn("! Неизвестная команда. Введите 1, 2, 3 или 0.")
+                print_fn("! Неизвестная команда. Введите 1, 2, 3, 4 или 0.")
         except AuthError as error:
             print_fn(f"! Ошибка: {error}")
         except (EOFError, KeyboardInterrupt):

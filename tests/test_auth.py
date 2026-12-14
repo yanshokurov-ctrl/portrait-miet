@@ -68,6 +68,25 @@ class AuthManagerTests(unittest.TestCase):
         with self.assertRaises(AuthError):
             self.auth.create_user("petr", "x" * 13)
 
+    def test_delete_user(self):
+        self.auth.create_user("ivan", "pass1")
+        self.auth.create_user("petr", "pass2")
+        self.auth.delete_user(" ivan ")
+        self.assertEqual(self.auth.list_users(), ["petr"])
+        with self.assertRaisesRegex(AuthError, "Неверный логин или пароль"):
+            self.auth.authenticate("ivan", "pass1")
+        # Удаление сохраняется между запусками, логин можно занять снова
+        reloaded = AuthManager(self.users_path, self.temp / "results")
+        self.assertEqual(reloaded.list_users(), ["petr"])
+        reloaded.create_user("ivan", "новый")
+
+    def test_delete_user_errors(self):
+        with self.assertRaisesRegex(AuthError, "не найден"):
+            self.auth.delete_user("нет такого")
+        with self.assertRaisesRegex(AuthError, "Администратора удалить нельзя"):
+            self.auth.delete_user("admin")
+        self.auth.authenticate("admin", "admin", expected_role="admin")
+
     def test_roles_do_not_mix(self):
         self.auth.create_user("ivan", "pass1")
         with self.assertRaisesRegex(AuthError, "администратора"):

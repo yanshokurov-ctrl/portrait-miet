@@ -301,6 +301,21 @@ class RunTests(unittest.TestCase):
         self.auth.authenticate("petr", "123456789012", expected_role="user")
         self.auth.authenticate("admin", "новый_пароль", expected_role="admin")
 
+    def test_admin_deletes_user(self):
+        self.auth.create_user("petr", "pass2")
+        code, console = self.run_console([
+            "1", "admin", "admin",
+            "4", "petr", "н",        # передумал
+            "4", "нет такого", "д",  # такого нет
+            "4", "petr", "д",
+            "0",
+        ])
+        self.assertEqual(code, 0)
+        self.assertIn("Удаление отменено.", console.text)
+        self.assertIn("Пользователь «нет такого» не найден.", console.text)
+        self.assertIn("Пользователь «petr» удалён.", console.text)
+        self.assertEqual(self.auth.list_users(), ["ivan"])
+
     def test_bad_source_stops_with_message(self):
         code, console = self.run_console([], methods_folder=Path(self.temp_dir.name) / "нет такой папки")
         self.assertEqual(code, 1)

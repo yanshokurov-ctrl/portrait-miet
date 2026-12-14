@@ -290,8 +290,17 @@ def result_page(results: list[MethodResult], need: int) -> str:
 def admin_page(admin_login: str, users: list[str], table: tuple[list[str], list[list[str]]],
                message: str = "", error: str = "") -> str:
     """Панель администратора: пользователи, пароль, ответы и выгрузка для Excel."""
-    chips = "".join(f'<span class="chip">{esc(login)}</span>' for login in users) \
-        or '<span class="hint">пока нет</span>'
+    # У каждого пользователя — кнопка удаления (с подтверждением в браузере)
+    chips = "".join(
+        f'<form class="chip" method="post" action="/admin_action" '
+        f'data-confirm="Удалить пользователя «{esc(login)}»? Войти под этим логином будет нельзя.">'
+        f'<input type="hidden" name="action" value="delete_user">'
+        f'<input type="hidden" name="login" value="{esc(login)}">'
+        f'<span>{esc(login)}</span>'
+        f'<button class="chip-delete" type="submit" title="Удалить пользователя {esc(login)}" '
+        f'aria-label="Удалить пользователя {esc(login)}">✕</button></form>'
+        for login in users
+    ) or '<span class="hint">пока нет</span>'
 
     header, rows = table
     if rows:
@@ -333,6 +342,7 @@ def admin_page(admin_login: str, users: list[str], table: tuple[list[str], list[
       <div class="panel">
         <h2>Пользователи ({len(users)})</h2>
         <div class="chips">{chips}</div>
+        <p class="hint">Удалённый пользователь больше не сможет войти. Его сохранённые ответы остаются в таблице.</p>
       </div>
       <div class="panel">
         <h2>Ответы пользователей</h2>
