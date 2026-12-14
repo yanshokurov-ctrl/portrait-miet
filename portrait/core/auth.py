@@ -14,11 +14,16 @@ import hmac
 import json
 from pathlib import Path
 
+from portrait.core.collector import STATUS_TITLES
 from portrait.core.models import Portrait, Status
 
 MAX_PASSWORD_LENGTH = 12
 DEFAULT_ADMIN_LOGIN = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin"
+
+# Столбцы общей таблицы ответов для Excel
+CSV_HEADER = ("Дата и время", "Логин пользователя", "ФИО", "Группа", "ID методики",
+              "Название методики", "Статус", "Баллы по шкалам")
 
 
 class AuthError(Exception):
@@ -149,47 +154,45 @@ class AuthManager:
         """Общая таблица ответов всех пользователей (CSV с разделителем «;», открывается в Excel)."""
         return self.results_dir / "all_results_excel.csv"
 
-    def save_user_result(self, user_login: str, portrait: Portrait) -> Path:
-        """Сохраняет результат прохождения в JSON и обновляет общую таблицу CSV для Excel."""
-        self.results_dir.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        json_path = self.results_dir / f"{user_login}_{timestamp}.json"
-        json_path.write_text(portrait.to_json() + "\n", encoding="utf-8")
+    def save_user_result(self, user_login: str, portrait: Portrait,
+                         full_name: str = "", group: str = "") -> Path:
+        """Сохраняет результат прохождения в JSON и дописывает строки в общую таблицу для Excel.
 
-        self._append_to_csv_summary(user_login, timestamp, portrait)
+        full_name, group — ФИО и группа из анкеты пользователя (на сайте и в консоли).
+        В JSON это блок "user" рядом с полями «Портрета личности».
+        """
+        self.results_dir.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        json_path = self.results_dir / f"{user_login}_{now.strftime('%Y%m%d_%H%M%S')}.json"
+        data = portrait.to_dict()
+        data["user"] = {"login": user_login, "full_name": full_name, "group": group}
+        json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        self._append_to_csv_summary(user_login, full_name, group, now.strftime("%Y-%m-%d %H:%M:%S"), portrait)
         return json_path
 
-    def _append_to_csv_summary(self, user_login: str, timestamp: str, portrait: Portrait) -> None:
-        """Добавляет сводную строку ответов в CSV-файл (открывается в Excel)."""
+    def _append_to_csv_summary(self, user_login: str, full_name: str, group: str,
+                               timestamp: str, portrait: Portrait) -> None:
+        """Дописывает по строке на каждую пройденную методику в CSV (разделитель «;», открывается в Excel)."""
         csv_path = self.excel_path
         file_exists = csv_path.exists()
-
-        passed_methods = [
-            res for res in portrait.results
-            if res.status != Status.NO_DATA
-        ]
+        passed = [result for result in portrait.results if result.status != Status.NO_DATA]
 
         with csv_path.open("a", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file, delimiter=";")
             if not file_exists:
-                writer.writerow([
-                    "Дата и время",
-                    "Логин пользователя",
-                    "ID методики",
-                    "Название методики",
-                    "Статус",
-                    "Баллы по шкалам",
-                ])
+                writer.writerow(CSV_HEADER)
+            for result in passed:
+                scores_text = ", ".join(f"{score.scale}: {score.raw}" for score in result.scores)
+                writer.writerow([timestamp, user_login, full_name, group, result.method_id,
+                                 result.method_name, STATUS_TITLES[result.status], scores_text or "без шкал"])
 
-            for res in passed_methods:
-                scores_text = ", ".join(
-                    f"{s.scale}: {s.raw}" for s in res.scores
-                )
-                writer.writerow([
-                    timestamp,
-                    user_login,
-                    res.method_id,
-                    res.method_name,
-                    str(res.status),
-                    scores_text or "без шкал",
-                ])
+    def read_results_table(self) -> tuple[list[str], list[list[str]]]:
+        """Читает таблицу ответов для показа администратору: (заголовок, строки)."""
+        if not self.excel_path.exists():
+            return list(CSV_HEADER), []
+        with self.excel_path.open(encoding="utf-8-sig", newline="") as file:
+            rows = list(csv.reader(file, delimiter=";"))
+        if not rows:
+            return list(CSV_HEADER), []
+        return rows[0], rows[1:]

@@ -85,15 +85,26 @@ class AuthManagerTests(unittest.TestCase):
         result = MethodResult("m01", "Оценка особенностей личности", Status.OK,
                               scores=[ScaleScore("Шкала", 5)], answered=3, total=3)
         portrait = collect([result], "ivan")
-        json_path = self.auth.save_user_result("ivan", portrait)
-        self.assertEqual(json.loads(json_path.read_text(encoding="utf-8"))["respondent_id"], "ivan")
+        json_path = self.auth.save_user_result("ivan", portrait, "Иванов Иван", "ПИ-21")
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["respondent_id"], "ivan")
+        self.assertEqual(data["user"], {"login": "ivan", "full_name": "Иванов Иван", "group": "ПИ-21"})
 
         self.auth.save_user_result("ivan", portrait)
         rows = self.auth.excel_path.read_text(encoding="utf-8-sig").splitlines()
         # Заголовок один, по строке на каждую пройденную методику (методики без данных не пишутся)
         self.assertEqual(len(rows), 3)
         self.assertTrue(rows[0].startswith("Дата и время;Логин пользователя"))
-        self.assertIn(";ivan;m01;", rows[1])
+        self.assertIn(";ivan;Иванов Иван;ПИ-21;m01;", rows[1])
+
+        header, table_rows = self.auth.read_results_table()
+        self.assertEqual(header[2:4], ["ФИО", "Группа"])
+        self.assertEqual(len(table_rows), 2)
+
+    def test_read_results_table_without_file(self):
+        header, rows = self.auth.read_results_table()
+        self.assertEqual(rows, [])
+        self.assertIn("ФИО", header)
 
 
 if __name__ == "__main__":
