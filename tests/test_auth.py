@@ -1,0 +1,100 @@
+"""Тесты учётных записей и ролей (portrait/core/auth.py).
+
+Все файлы создаются во временной папке, рабочая папка проекта не меняется.
+"""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from portrait.core.auth import AuthError, AuthManager, validate_password
+from portrait.core.collector import collect
+from portrait.core.models import MethodResult, ScaleScore, Status
+
+
+class AuthManagerTests(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp = Path(self.temp_dir.name)
+        self.users_path = self.temp / "data" / "users.json"
+        self.auth = AuthManager(self.users_path, self.temp / "results")
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_default_admin_created(self):
+        self.assertTrue(self.users_path.exists())
+        account = self.auth.authenticate("admin", "admin", expected_role="admin")
+        self.assertEqual(account.role, "admin")
+        self.assertTrue(self.auth.has_default_password("admin"))
+
+    def test_passwords_are_not_stored_in_plain_text(self):
+        self.auth.create_user("ivan", "секрет")
+        self.assertNotIn("секрет", self.users_path.read_text(encoding="utf-8"))
+
+    def test_password_length(self):
+        validate_password("x" * 12)
+        with self.assertRaises(AuthError):
+            validate_password("x" * 13)
+        with self.assertRaises(AuthError):
+            validate_password("")
+
+    def test_change_admin_password(self):
+        self.auth.change_admin_password("admin", "новый")
+        self.assertFalse(self.auth.has_default_password("admin"))
+        with self.assertRaises(AuthError):
+            self.auth.authenticate("admin", "admin")
+        with self.assertRaises(AuthError):
+            self.auth.change_admin_password("admin", "x" * 13)
+        # Новый пароль сохраняется между запусками
+        reloaded = AuthManager(self.users_path, self.temp / "results")
+        reloaded.authenticate("admin", "новый", expected_role="admin")
+
+    def test_only_admin_password_changed_here(self):
+        self.auth.create_user("ivan", "pass1")
+        with self.assertRaises(AuthError):
+            self.auth.change_admin_password("ivan", "другой")
+
+    def test_create_user(self):
+        self.auth.create_user(" ivan ", "pass1")
+        self.assertEqual(self.auth.list_users(), ["ivan"])
+        self.auth.authenticate("ivan", "pass1", expected_role="user")
+        with self.assertRaises(AuthError):
+            self.auth.create_user("ivan", "другой")
+        with self.assertRaises(AuthError):
+            self.auth.create_user("", "pass1")
+        with self.assertRaises(AuthError):
+            self.auth.create_user("petr", "x" * 13)
+
+    def test_roles_do_not_mix(self):
+        self.auth.create_user("ivan", "pass1")
+        with self.assertRaisesRegex(AuthError, "администратора"):
+            self.auth.authenticate("ivan", "pass1", expected_role="admin")
+        with self.assertRaisesRegex(AuthError, "пользователя"):
+            self.auth.authenticate("admin", "admin", expected_role="user")
+
+    def test_wrong_password(self):
+        with self.assertRaisesRegex(AuthError, "Неверный логин или пароль"):
+            self.auth.authenticate("admin", "не тот")
+        with self.assertRaisesRegex(AuthError, "Неверный логин или пароль"):
+            self.auth.authenticate("нет такого", "admin")
+
+    def test_save_user_result(self):
+        result = MethodResult("m01", "Оценка особенностей личности", Status.OK,
+                              scores=[ScaleScore("Шкала", 5)], answered=3, total=3)
+        portrait = collect([result], "ivan")
+        json_path = self.auth.save_user_result("ivan", portrait)
+        self.assertEqual(json.loads(json_path.read_text(encoding="utf-8"))["respondent_id"], "ivan")
+
+        self.auth.save_user_result("ivan", portrait)
+        rows = self.auth.excel_path.read_text(encoding="utf-8-sig").splitlines()
+        # Заголовок один, по строке на каждую пройденную методику (методики без данных не пишутся)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(rows[0].startswith("Дата и время;Логин пользователя"))
+        self.assertIn(";ivan;m01;", rows[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

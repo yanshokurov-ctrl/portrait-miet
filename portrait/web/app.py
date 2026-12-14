@@ -10,16 +10,15 @@ import html
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import urllib.parse
 import uuid
+from pathlib import Path
 
-from portrait.core.auth import AuthError, AuthManager
+from portrait.core.auth import MAX_PASSWORD_LENGTH, AuthError, AuthManager
 from portrait.core.collector import collect, to_text
+from portrait.core.contracts import MethodBlock
 from portrait.core.engine import SurveySession
-from portrait.core.errors import InvalidAnswerError
-from portrait.core.models import QuestionType
+from portrait.core.errors import InvalidAnswerError, SessionError, SourceError
 from portrait.sources.json_source import JsonSource
-
-AUTH = AuthManager()
-SESSIONS: dict[str, dict] = {}
+from portrait.ui.console import METHODS_TO_SELECT, parse_answer
 
 
 def _page(title: str, body: str) -> bytes:
@@ -48,7 +47,19 @@ def _page(title: str, body: str) -> bytes:
 
 
 class PortraitWebHandler(BaseHTTPRequestHandler):
-    """Обработчик HTTP-запросов для ролей Администратора и Пользователя."""
+    """Обработчик HTTP-запросов для ролей Администратора и Пользователя.
+
+    Настройки — атрибуты класса, их задаёт run_server() (или тесты через подкласс):
+    auth           — хранилище учётных записей и ответов;
+    methods_folder — папка с JSON-методиками (None — стандартная);
+    sessions       — вошедшие пользователи: sid → {"login", "role", ...}.
+    """
+
+    auth: AuthManager | None = None
+    methods_folder: str | Path | None = None
+    sessions: dict[str, dict] = {}
+
+    # -- служебное ----------------------------------------------------------
 
     def _send_html(self, title: str, body: str, status: int = 200) -> None:
         data = _page(title, body)
@@ -58,10 +69,31 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _read_form(self) -> dict[str, list[str]]:
-        length = int(self.headers.get("Content-Length", 0))
+        length = int(self.headers.get("Content-Length", 0) or 0)
         raw = self.rfile.read(length).decode("utf-8")
-        return urllib.parse.parse_qs(raw)
+        return urllib.parse.parse_qs(raw, keep_blank_values=True)
+
+    def _load_methods(self) -> list[MethodBlock]:
+        """Загружает все методики; SourceError уходит вызывающему."""
+        source = JsonSource(self.methods_folder) if self.methods_folder is not None else JsonSource()
+        return source.load_methods()
+
+    def _session(self, sid: str, role: str) -> dict | None:
+        """Данные вошедшего пользователя с нужной ролью или None."""
+        data = self.sessions.get(sid)
+        return data if data is not None and data["role"] == role else None
+
+    def log_message(self, format: str, *args) -> None:
+        """Не печатаем каждый запрос в консоль."""
+
+    # -- GET ----------------------------------------------------------------
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -70,23 +102,25 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/":
             self._render_login()
-        elif parsed.path == "/admin" and sid in SESSIONS and SESSIONS[sid]["role"] == "admin":
+        elif parsed.path == "/logout":
+            # Выход: сеанс удаляется, старая ссылка с sid больше не работает
+            self.sessions.pop(sid, None)
+            self._redirect("/")
+        elif parsed.path == "/admin" and self._session(sid, "admin"):
             self._render_admin(sid)
-        elif parsed.path == "/select" and sid in SESSIONS and SESSIONS[sid]["role"] == "user":
+        elif parsed.path == "/export_csv" and self._session(sid, "admin"):
+            self._send_csv()
+        elif parsed.path == "/select" and self._session(sid, "user"):
             self._render_select_methods(sid)
-        elif parsed.path == "/survey" and sid in SESSIONS and SESSIONS[sid]["role"] == "user":
-            self._render_survey(sid)
-        elif parsed.path == "/export_csv" and sid in SESSIONS and SESSIONS[sid]["role"] == "admin":
-            csv_path = AUTH.results_dir / "all_results_excel.csv"
-            content = csv_path.read_bytes() if csv_path.exists() else "Пока нет данных".encode("utf-8-sig")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/csv; charset=utf-8")
-            self.send_header("Content-Disposition", 'attachment; filename="all_results_excel.csv"')
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
+        elif parsed.path == "/survey" and self._session(sid, "user"):
+            if "survey" in self.sessions[sid]:
+                self._render_survey(sid)
+            else:
+                self._redirect(f"/select?sid={sid}")
         else:
             self._render_login("Сессия не найдена. Войдите заново.")
+
+    # -- POST ---------------------------------------------------------------
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -94,73 +128,116 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         sid = form.get("sid", [""])[0]
 
         if parsed.path == "/login":
-            role = form.get("role", ["user"])[0]
-            login = form.get("login", [""])[0]
-            password = form.get("password", [""])[0]
+            self._handle_login(form)
+        elif parsed.path == "/admin_action" and self._session(sid, "admin"):
+            self._handle_admin_action(sid, form)
+        elif parsed.path == "/start_survey" and self._session(sid, "user"):
+            self._handle_start_survey(sid, form)
+        elif parsed.path == "/answer" and self._session(sid, "user"):
+            self._handle_answer(sid, form)
+        else:
+            self._render_login("Сессия не найдена. Войдите заново.")
+
+    def _handle_login(self, form: dict[str, list[str]]) -> None:
+        role = form.get("role", ["user"])[0]
+        if role not in ("admin", "user"):
+            self._render_login("Выберите роль: Администратор или Пользователь.")
+            return
+        try:
+            account = self.auth.authenticate(form.get("login", [""])[0], form.get("password", [""])[0],
+                                             expected_role=role)
+        except AuthError as error:
+            self._render_login(str(error))
+            return
+
+        new_sid = uuid.uuid4().hex
+        self.sessions[new_sid] = {"login": account.login, "role": account.role}
+        self._redirect(f"/admin?sid={new_sid}" if account.role == "admin" else f"/select?sid={new_sid}")
+
+    def _handle_admin_action(self, sid: str, form: dict[str, list[str]]) -> None:
+        action = form.get("action", [""])[0]
+        admin_login = self.sessions[sid]["login"]
+        try:
+            if action == "create_user":
+                account = self.auth.create_user(form.get("new_login", [""])[0], form.get("new_pass", [""])[0])
+                self._render_admin(sid, message=f"Пользователь «{account.login}» создан.")
+            elif action == "change_pass":
+                self.auth.change_admin_password(admin_login, form.get("admin_pass", [""])[0])
+                self._render_admin(sid, message="Пароль администратора изменён.")
+            else:
+                self._render_admin(sid, error="Неизвестное действие.")
+        except AuthError as error:
+            self._render_admin(sid, error=str(error))
+
+    def _handle_start_survey(self, sid: str, form: dict[str, list[str]]) -> None:
+        # Повторы убираем: «m01, m01» — это одна методика, а не две
+        chosen_ids = set(form.get("method_id", []))
+        try:
+            all_methods = self._load_methods()
+        except SourceError as error:
+            self._render_error(f"Не удалось загрузить методики: {error}")
+            return
+        selected = [method for method in all_methods if method.id in chosen_ids]
+        if len(chosen_ids) != METHODS_TO_SELECT or len(selected) != METHODS_TO_SELECT:
+            self._render_select_methods(sid, error=f"Нужно выбрать ровно {METHODS_TO_SELECT} разные методики.")
+            return
+        try:
+            survey = SurveySession(selected)
+        except SessionError as error:
+            self._render_select_methods(sid, error=f"Не удалось начать опрос: {error}")
+            return
+
+        data = self.sessions[sid]
+        data["survey"] = survey
+        data["selected_ids"] = [method.id for method in selected]
+        data.pop("portrait_text", None)  # результат прошлого прохождения больше не показываем
+        self._redirect(f"/survey?sid={sid}")
+
+    def _handle_answer(self, sid: str, form: dict[str, list[str]]) -> None:
+        data = self.sessions[sid]
+        survey: SurveySession | None = data.get("survey")
+        if survey is None or "portrait_text" in data:
+            # Опрос не начат или уже завершён — повторная отправка формы ничего не меняет
+            self._redirect(f"/survey?sid={sid}" if survey else f"/select?sid={sid}")
+            return
+
+        question = survey.current_question()
+        text = form.get("answer", [""])[0].strip()
+        try:
+            if not text:
+                raise InvalidAnswerError("Введите ответ")
+            survey.answer(parse_answer(question, text))
+        except (InvalidAnswerError, SessionError) as error:
+            self._render_survey(sid, error=str(error))
+            return
+
+        if survey.is_finished():
+            user_login = data["login"]
+            portrait = collect(survey.finish(), user_login)
             try:
-                acc = AUTH.authenticate(login, password, expected_role=role)
-            except AuthError as err:
-                self._render_login(str(err))
+                self.auth.save_user_result(user_login, portrait)
+            except OSError as error:
+                self._render_error(f"Не удалось сохранить результат: {error}")
                 return
+            data["portrait_text"] = to_text(portrait, data["selected_ids"])
 
-            new_sid = uuid.uuid4().hex
-            SESSIONS[new_sid] = {"login": acc.login, "role": acc.role}
-            target = f"/admin?sid={new_sid}" if acc.role == "admin" else f"/select?sid={new_sid}"
-            self.send_response(303)
-            self.send_header("Location", target)
-            self.end_headers()
+        self._redirect(f"/survey?sid={sid}")
 
-        elif parsed.path == "/admin_action" and sid in SESSIONS and SESSIONS[sid]["role"] == "admin":
-            action = form.get("action", [""])[0]
-            admin_login = SESSIONS[sid]["login"]
-            try:
-                if action == "create_user":
-                    AUTH.create_user(form.get("new_login", [""])[0], form.get("new_pass", [""])[0])
-                    self._render_admin(sid, message="Новый пользователь успешно создан.")
-                elif action == "change_pass":
-                    AUTH.change_admin_password(admin_login, form.get("admin_pass", [""])[0])
-                    self._render_admin(sid, message="Пароль администратора изменён.")
-            except AuthError as err:
-                self._render_admin(sid, error=str(err))
+    def _send_csv(self) -> None:
+        csv_path = self.auth.excel_path
+        content = csv_path.read_bytes() if csv_path.exists() else "Пока нет данных\n".encode("utf-8-sig")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="all_results_excel.csv"')
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
 
-        elif parsed.path == "/start_survey" and sid in SESSIONS and SESSIONS[sid]["role"] == "user":
-            chosen_ids = form.get("method_id", [])
-            if len(chosen_ids) != 2:
-                self._render_select_methods(sid, error="Нужно выбрать ровно 2 методики.")
-                return
-            all_methods = JsonSource().load_methods()
-            selected = [m for m in all_methods if m.id in chosen_ids]
-            SESSIONS[sid]["survey"] = SurveySession(selected)
-            self.send_response(303)
-            self.send_header("Location", f"/survey?sid={sid}")
-            self.end_headers()
+    # -- страницы -----------------------------------------------------------
 
-        elif parsed.path == "/answer" and sid in SESSIONS and "survey" in SESSIONS[sid]:
-            session: SurveySession = SESSIONS[sid]["survey"]
-            question = session.current_question()
-            raw_val = form.get("answer", [""])[0].strip()
-            try:
-                if question.options:
-                    val = question.options[int(raw_val) - 1].value
-                elif question.type == QuestionType.NUMBER:
-                    num = float(raw_val.replace(",", "."))
-                    val = int(num) if num.is_integer() else num
-                else:
-                    val = raw_val
-                session.answer(val)
-            except (ValueError, IndexError, InvalidAnswerError):
-                self._render_survey(sid, error="Некорректный ответ, попробуйте снова.")
-                return
-
-            if session.is_finished():
-                user_login = SESSIONS[sid]["login"]
-                portrait = collect(session.finish(), user_login)
-                AUTH.save_user_result(user_login, portrait)
-                SESSIONS[sid]["portrait_text"] = to_text(portrait)
-
-            self.send_response(303)
-            self.send_header("Location", f"/survey?sid={sid}")
-            self.end_headers()
+    def _render_error(self, error: str) -> None:
+        body = f'<div class="card"><p class="err">{html.escape(error)}</p><a href="/">На главную</a></div>'
+        self._send_html("Ошибка", body, status=500)
 
     def _render_login(self, error: str = "") -> None:
         err_html = f'<p class="err">{html.escape(error)}</p>' if error else ""
@@ -172,19 +249,23 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             <label><input type="radio" name="role" value="user" checked> Войти как Пользователь</label><br>
             <label><input type="radio" name="role" value="admin"> Войти как Администратор</label><br><br>
             <label>Логин: <input type="text" name="login" required></label>
-            <label>Пароль: <input type="password" name="password" maxlength="12" required></label>
+            <label>Пароль: <input type="password" name="password" maxlength="{MAX_PASSWORD_LENGTH}" required></label>
             <button type="submit">Войти</button>
           </form>
-          <p><small>Первый вход администратора: логин <b>admin</b>, пароль <b>admin</b>.</small></p>
+          <p><small>Первый вход администратора: логин <b>admin</b>, пароль <b>admin</b> — после входа смените пароль.</small></p>
         </div>"""
         self._send_html("Вход — Портрет личности", body)
 
     def _render_admin(self, sid: str, message: str = "", error: str = "") -> None:
+        admin_login = self.sessions[sid]["login"]
+        if not error and self.auth.has_default_password(admin_login):
+            error = "У администратора стандартный пароль. Смените его ниже."
         msg_html = f'<p class="ok">{html.escape(message)}</p>' if message else ""
         err_html = f'<p class="err">{html.escape(error)}</p>' if error else ""
-        users_list = ", ".join(AUTH.list_users()) or "пока нет"
+        users_list = ", ".join(self.auth.list_users()) or "пока нет"
         body = f"""
-        <p><a href="/">← Выйти</a></p>
+        <p><a href="/logout?sid={sid}">← Выйти</a></p>
+        <h2>Панель администратора ({html.escape(admin_login)})</h2>
         {msg_html}{err_html}
         <div class="card">
           <h3>Создать пользователя</h3>
@@ -192,7 +273,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             <input type="hidden" name="sid" value="{sid}">
             <input type="hidden" name="action" value="create_user">
             <label>Логин пользователя: <input type="text" name="new_login" required></label>
-            <label>Пароль (до 12 символов): <input type="text" name="new_pass" maxlength="12" required></label>
+            <label>Пароль (до {MAX_PASSWORD_LENGTH} символов): <input type="text" name="new_pass" maxlength="{MAX_PASSWORD_LENGTH}" required></label>
             <button type="submit">Создать пользователя</button>
           </form>
           <p>Созданные пользователи: <b>{html.escape(users_list)}</b></p>
@@ -202,7 +283,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
           <form method="post" action="/admin_action">
             <input type="hidden" name="sid" value="{sid}">
             <input type="hidden" name="action" value="change_pass">
-            <label>Новый пароль (до 12 символов): <input type="password" name="admin_pass" maxlength="12" required></label>
+            <label>Новый пароль (до {MAX_PASSWORD_LENGTH} символов): <input type="password" name="admin_pass" maxlength="{MAX_PASSWORD_LENGTH}" required></label>
             <button type="submit">Сохранить новый пароль</button>
           </form>
         </div>
@@ -213,8 +294,12 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self._send_html("Панель администратора", body)
 
     def _render_select_methods(self, sid: str, error: str = "") -> None:
+        try:
+            methods = self._load_methods()
+        except SourceError as load_error:
+            self._render_error(f"Не удалось загрузить методики: {load_error}")
+            return
         err_html = f'<p class="err">{html.escape(error)}</p>' if error else ""
-        methods = JsonSource().load_methods()
         items = "\n".join(
             f'<label style="display:block; margin:6px 0;">'
             f'<input type="checkbox" name="method_id" value="{html.escape(m.id)}"> '
@@ -222,9 +307,9 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             for m in methods
         )
         body = f"""
-        <p><a href="/">← Выйти</a></p>
+        <p><a href="/logout?sid={sid}">← Выйти</a></p>
         <div class="card">
-          <h2>Выберите ровно 2 методики для прохождения</h2>
+          <h2>Выберите ровно {METHODS_TO_SELECT} методики для прохождения</h2>
           {err_html}
           <form method="post" action="/start_survey">
             <input type="hidden" name="sid" value="{sid}">
@@ -236,38 +321,39 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self._send_html("Выбор методик", body)
 
     def _render_survey(self, sid: str, error: str = "") -> None:
-        data = SESSIONS[sid]
+        data = self.sessions[sid]
         if "portrait_text" in data:
             body = f"""
             <div class="card">
               <p class="ok">Опрос завершён! Ваши ответы сохранены.</p>
               <details>
-                <summary style="cursor:pointer; font-weight:bold;">Нажмите, чтобы посмотреть свои результаты</summary>
+                <summary style="cursor:pointer; font-weight:bold;">Посмотреть свои результаты</summary>
                 <pre>{html.escape(data["portrait_text"])}</pre>
               </details>
               <br>
-              <a href="/select?sid={sid}">Пройти ещё 2 методики</a> | <a href="/">Выйти</a>
+              <a href="/select?sid={sid}">Пройти ещё {METHODS_TO_SELECT} методики</a> | <a href="/logout?sid={sid}">Выйти</a>
             </div>"""
             self._send_html("Результаты опроса", body)
             return
 
-        session: SurveySession = data["survey"]
-        q = session.current_question()
+        survey: SurveySession = data["survey"]
+        question = survey.current_question()
+        progress = survey.progress()
         err_html = f'<p class="err">{html.escape(error)}</p>' if error else ""
-        if q.options:
+        if question.options:
             inputs = "\n".join(
                 f'<label style="display:block; margin:6px 0;">'
-                f'<input type="radio" name="answer" value="{idx}" required> '
-                f'{html.escape(opt.label)}</label>'
-                for idx, opt in enumerate(q.options, start=1)
+                f'<input type="radio" name="answer" value="{number}" required> '
+                f'{html.escape(option.label)}</label>'
+                for number, option in enumerate(question.options, start=1)
             )
         else:
             inputs = '<input type="text" name="answer" required>'
 
         body = f"""
         <div class="card">
-          <p><small>Вопрос {session.progress().number} из {session.progress().total}</small></p>
-          <h3>{html.escape(q.text)}</h3>
+          <p><small>Вопрос {progress.number} из {progress.total}</small></p>
+          <h3>{html.escape(question.text)}</h3>
           {err_html}
           <form method="post" action="/answer">
             <input type="hidden" name="sid" value="{sid}">
@@ -279,11 +365,19 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self._send_html("Прохождение опроса", body)
 
 
-def run_server(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Запускает локальный веб-сервер."""
+def run_server(host: str = "127.0.0.1", port: int = 8000,
+               methods_folder: str | Path | None = None, auth: AuthManager | None = None) -> None:
+    """Запускает локальный веб-сервер (учётные записи — data/users.json, ответы — results/)."""
+    PortraitWebHandler.auth = auth or AuthManager()
+    PortraitWebHandler.methods_folder = methods_folder
     server = HTTPServer((host, port), PortraitWebHandler)
-    print(f"Сайт запущен: http://{host}:{port}")
-    server.serve_forever()
+    print(f"Сайт запущен: http://{host}:{port}  (остановить — Ctrl+C)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

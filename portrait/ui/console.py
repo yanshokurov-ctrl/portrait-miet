@@ -1,7 +1,25 @@
-"""Консольный интерфейс опроса с поддержкой ролей Администратора и Пользователя.
+"""Консольный интерфейс опроса с ролями «Администратор» и «Пользователь».
 
 Только показывает вопросы и передаёт действия пользователя в движок.
-Подсчёт баллов, порядок вопросов и проверка ответов — в ядре.
+Подсчёт баллов, порядок вопросов и проверка ответов — в ядре,
+учётные записи и сохранение ответов — в portrait/core/auth.py.
+
+Роли:
+- администратор входит под личным паролем (не более 12 символов, можно сменить),
+  создаёт пользователей (придумывает логин и пароль) и получает таблицу
+  ответов пользователей для Excel;
+- пользователь входит под логином, который создал администратор, выбирает
+  ровно 2 методики из всех, проходит их и по желанию смотрит свои результаты.
+
+Правила прохождения:
+- каждая методика — отдельный тест: перед её вопросами показываются
+  «Методика N из M» и инструкция (название методики по ТЗ не показывается);
+- завершить опрос и получить результат можно только после того,
+  как пройдены все методики;
+- если опрос прерван (Ctrl+C, закрыт ввод), результат не сохраняется.
+
+Ввод и вывод передаются параметрами (input_fn, print_fn), чтобы
+интерфейс можно было проверять автотестами без настоящей консоли.
 """
 
 from __future__ import annotations
@@ -9,16 +27,23 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from portrait.core.auth import AuthError, AuthManager, UserAccount
+from portrait.core.auth import MAX_PASSWORD_LENGTH, AuthError, AuthManager, UserAccount
 from portrait.core.collector import collect, to_text
 from portrait.core.engine import SurveySession
 from portrait.core.errors import InvalidAnswerError, SessionError, SourceError
+from portrait.core.contracts import MethodBlock
 from portrait.core.models import Answer, Question, QuestionType
 from portrait.sources.json_source import JsonSource
 
 InputFn = Callable[[str], str]
 PrintFn = Callable[..., None]
 
+# Сколько раз можно ошибиться при входе, прежде чем программа закроется
+MAX_LOGIN_ATTEMPTS = 3
+# Сколько методик проходит пользователь
+METHODS_TO_SELECT = 2
+
+# Команды пользователя. Пропуска вопросов нет: на каждый вопрос нужно ответить.
 CMD_BACK = "н"
 CMD_FINISH = "з"
 CMD_HELP = "?"
@@ -30,6 +55,11 @@ HELP_TEXT = (
 )
 
 SEPARATOR = "=" * 60
+
+
+# ---------------------------------------------------------------------------
+# Показ вопроса и разбор ответа
+# ---------------------------------------------------------------------------
 
 
 def format_answer(question: Question, answer: Answer) -> str:
@@ -72,7 +102,12 @@ def show_question(question: Question, number: int, total: int,
 
 
 def parse_answer(question: Question, text: str) -> int | float | str:
-    """Переводит введённую строку в значение ответа."""
+    """Переводит введённую строку в значение ответа.
+
+    Для вопросов с вариантами пользователь вводит номер варианта (1, 2, 3...),
+    а в движок уходит значение этого варианта. Если строка не подходит —
+    InvalidAnswerError с подсказкой.
+    """
     if question.options:
         if not text.isdigit() or not 1 <= int(text) <= len(question.options):
             raise InvalidAnswerError(f"Введите номер варианта от 1 до {len(question.options)}")
@@ -88,8 +123,17 @@ def parse_answer(question: Question, text: str) -> int | float | str:
     return text
 
 
+# ---------------------------------------------------------------------------
+# Прохождение опроса
+# ---------------------------------------------------------------------------
+
+
 def run_survey(session: SurveySession, input_fn: InputFn = input, print_fn: PrintFn = print) -> bool:
-    """Проводит пользователя по всем выбранным методикам."""
+    """Проводит пользователя по всем методикам.
+
+    Возвращает True, если пользователь прошёл все методики и завершил опрос
+    командой «з», и False, если опрос прерван (Ctrl+C или конец ввода).
+    """
     print_fn(HELP_TEXT)
     shown_method = None
 
@@ -101,7 +145,7 @@ def run_survey(session: SurveySession, input_fn: InputFn = input, print_fn: Prin
             print_fn(f"{CMD_FINISH} — завершить опрос и получить результат, "
                      f"{CMD_BACK} — вернуться к последнему вопросу")
             print_fn(SEPARATOR)
-            shown_method = None
+            shown_method = None  # после возврата назад снова покажем заголовок методики
         else:
             question = session.current_question()
             method_progress = session.method_progress()
@@ -138,153 +182,167 @@ def run_survey(session: SurveySession, input_fn: InputFn = input, print_fn: Prin
             else:
                 session.answer(parse_answer(session.current_question(), text))
         except (InvalidAnswerError, SessionError) as error:
+            # Недопустимый ответ или действие — сообщаем и задаём тот же вопрос снова
             print_fn(f"! {error}")
 
 
-def select_two_methods(all_methods: list, input_fn: InputFn, print_fn: PrintFn) -> list:
-    """Предлагает пользователю выбрать ровно 2 методики из списка."""
-    print_fn("")
-    print_fn(SEPARATOR)
-    print_fn("Доступные методики (выберите ровно 2 номера через пробел или запятую):")
-    for idx, method in enumerate(all_methods, start=1):
-        print_fn(f"  {idx}. {method.name} ({method.id})")
-    print_fn(SEPARATOR)
+# ---------------------------------------------------------------------------
+# Вход в систему
+# ---------------------------------------------------------------------------
 
+
+def ask_role(input_fn: InputFn, print_fn: PrintFn) -> str:
+    """Спрашивает роль, пока не введут 1 или 2. Возвращает "admin" или "user".
+
+    Если ввод закрыт (Ctrl+C, конец ввода) — EOFError уходит вызывающему.
+    """
+    print_fn(SEPARATOR)
+    print_fn("ПОРТРЕТ ЛИЧНОСТИ — Вход в систему")
+    print_fn("  1 — Войти как Администратор")
+    print_fn("  2 — Войти как Пользователь")
+    print_fn(SEPARATOR)
     while True:
-        raw = input_fn("Введите 2 номера методик (например, 1 5): ").strip()
-        parts = [p.strip() for p in raw.replace(",", " ").split() if p.strip()]
-        if len(parts) != 2 or not all(p.isdigit() for p in parts):
-            print_fn("! Нужно указать ровно 2 разных номера методики.")
-            continue
+        choice = input_fn("Выберите роль (1 или 2): ").strip()
+        if choice == "1":
+            return "admin"
+        if choice == "2":
+            return "user"
+        print_fn("! Нужно ввести 1 (Администратор) или 2 (Пользователь).")
 
-        first, second = int(parts[0]), int(parts[1])
-        if first == second:
-            print_fn("! Выберите две разные методики.")
-            continue
-        if not (1 <= first <= len(all_methods) and 1 <= second <= len(all_methods)):
-            print_fn(f"! Номера должны быть от 1 до {len(all_methods)}.")
-            continue
 
-        return [all_methods[first - 1], all_methods[second - 1]]
+def login(auth: AuthManager, role: str, input_fn: InputFn, print_fn: PrintFn) -> UserAccount | None:
+    """Спрашивает логин и пароль. Даёт MAX_LOGIN_ATTEMPTS попыток, иначе None.
+
+    Пароль не обрезается: пробелы в нём — часть пароля.
+    """
+    if role == "admin":
+        print_fn("(Первый запуск: логин admin, пароль admin — после входа смените пароль)")
+    for attempt in range(1, MAX_LOGIN_ATTEMPTS + 1):
+        user_login = input_fn("Логин: ").strip()
+        password = input_fn("Пароль: ")
+        try:
+            return auth.authenticate(user_login, password, expected_role=role)
+        except AuthError as error:
+            left = MAX_LOGIN_ATTEMPTS - attempt
+            print_fn(f"! Ошибка входа: {error}" + (f" Осталось попыток: {left}." if left else ""))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Администратор
+# ---------------------------------------------------------------------------
 
 
 def run_admin_menu(admin: UserAccount, auth: AuthManager,
                    input_fn: InputFn, print_fn: PrintFn) -> int:
-    """Меню администратора: смена пароля, создание пользователей, просмотр отчётов."""
+    """Меню администратора: создание пользователей, смена пароля, таблица ответов для Excel."""
+    if auth.has_default_password(admin.login):
+        print_fn("! У администратора стандартный пароль. Смените его (пункт 2).")
+
     while True:
         print_fn("")
         print_fn(SEPARATOR)
         print_fn(f"ПАНЕЛЬ АДМИНИСТРАТОРА ({admin.login})")
         print_fn("  1 — Создать нового пользователя (логин и пароль)")
-        print_fn("  2 — Изменить пароль администратора (не более 12 символов)")
+        print_fn(f"  2 — Изменить пароль администратора (не более {MAX_PASSWORD_LENGTH} символов)")
         print_fn("  3 — Список пользователей и файл ответов для Excel")
         print_fn("  0 — Выйти из программы")
         print_fn(SEPARATOR)
 
         try:
             choice = input_fn("Выберите действие: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            return 0
-
-        if choice == "1":
-            login = input_fn("Придумайте логин для пользователя: ").strip()
-            password = input_fn("Придумайте пароль (до 12 символов): ").strip()
-            try:
-                auth.create_user(login, password)
-                print_fn(f"Пользователь «{login}» успешно создан.")
-            except AuthError as error:
-                print_fn(f"! Ошибка: {error}")
-
-        elif choice == "2":
-            new_pass = input_fn("Введите новый пароль администратора (до 12 символов): ").strip()
-            try:
-                auth.change_admin_password(admin.login, new_pass)
-                print_fn("Пароль администратора успешно изменён.")
-            except AuthError as error:
-                print_fn(f"! Ошибка: {error}")
-
-        elif choice == "3":
-            users = auth.list_users()
-            print_fn(f"Созданные пользователи ({len(users)}): {', '.join(users) if users else 'пока нет'}")
-            excel_file = auth.results_dir / "all_results_excel.csv"
-            if excel_file.exists():
-                print_fn(f"Таблица с ответами для Excel сохранена здесь: {excel_file.resolve()}")
+            if choice == "1":
+                new_login = input_fn("Придумайте логин для пользователя: ").strip()
+                new_password = input_fn(f"Придумайте пароль (до {MAX_PASSWORD_LENGTH} символов): ")
+                auth.create_user(new_login, new_password)
+                print_fn(f"Пользователь «{new_login}» создан.")
+            elif choice == "2":
+                new_password = input_fn(f"Новый пароль администратора (до {MAX_PASSWORD_LENGTH} символов): ")
+                auth.change_admin_password(admin.login, new_password)
+                print_fn("Пароль администратора изменён.")
+            elif choice == "3":
+                users = auth.list_users()
+                print_fn(f"Созданные пользователи ({len(users)}): {', '.join(users) if users else 'пока нет'}")
+                excel_file = auth.excel_path
+                if excel_file.exists():
+                    print_fn(f"Таблица ответов для Excel: {excel_file.resolve()}")
+                else:
+                    print_fn("Ответов пока нет: таблица для Excel появится после первого прохождения.")
+            elif choice == "0":
+                return 0
             else:
-                print_fn("Ответов пользователей пока нет (файл для Excel создастся после первого прохождения).")
-
-        elif choice == "0":
+                print_fn("! Неизвестная команда. Введите 1, 2, 3 или 0.")
+        except AuthError as error:
+            print_fn(f"! Ошибка: {error}")
+        except (EOFError, KeyboardInterrupt):
+            print_fn("")
             return 0
-        else:
-            print_fn("! Неизвестная команда. Введите 1, 2, 3 или 0.")
 
 
-def run(methods_folder: str | Path | None = None, out_path: str | Path = "portrait.json",
-        respondent_id: str | None = None,
-        input_fn: InputFn = input, print_fn: PrintFn = print) -> int:
-    """Полный сценарий: выбор роли и вход → работа админа или опрос по 2 методикам."""
-    auth = AuthManager()
+# ---------------------------------------------------------------------------
+# Пользователь
+# ---------------------------------------------------------------------------
 
+
+def select_methods(all_methods: list[MethodBlock], input_fn: InputFn, print_fn: PrintFn,
+                   count: int = METHODS_TO_SELECT) -> list[MethodBlock]:
+    """Предлагает выбрать ровно count разных методик и возвращает их в порядке справочника.
+
+    Если ввод закрыт (Ctrl+C, конец ввода) — EOFError уходит вызывающему.
+    """
+    print_fn("")
     print_fn(SEPARATOR)
-    print_fn("ПОРТРЕТ ЛИЧНОСТИ — Вход в систему")
-    print_fn("  1 — Войти как Администратор")
-    print_fn("  2 — Войти как Пользователь")
+    print_fn(f"Доступные методики (выберите ровно {count} номера через пробел или запятую):")
+    for number, method in enumerate(all_methods, start=1):
+        print_fn(f"  {number}. {method.name}")
     print_fn(SEPARATOR)
 
+    while True:
+        raw = input_fn(f"Введите {count} номера методик (например, 1 5): ")
+        parts = raw.replace(",", " ").split()
+        if len(parts) != count or not all(part.isdigit() for part in parts):
+            print_fn(f"! Нужно указать ровно {count} номера методик.")
+            continue
+        numbers = {int(part) for part in parts}
+        if len(numbers) != count:
+            print_fn("! Номера методик не должны повторяться.")
+            continue
+        if not all(1 <= number <= len(all_methods) for number in numbers):
+            print_fn(f"! Номера должны быть от 1 до {len(all_methods)}.")
+            continue
+        return [all_methods[number - 1] for number in sorted(numbers)]
+
+
+def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBlock],
+             out_path: str | Path, respondent_id: str | None,
+             input_fn: InputFn, print_fn: PrintFn) -> int:
+    """Сценарий пользователя: выбор 2 методик → опрос → сохранение → показ результатов по желанию."""
     try:
-        role_choice = input_fn("Выберите роль (1 или 2): ").strip()
+        selected = select_methods(all_methods, input_fn, print_fn)
     except (EOFError, KeyboardInterrupt):
-        return 1
-
-    if role_choice not in ("1", "2"):
-        print_fn("! Нужно выбрать 1 (Администратор) или 2 (Пользователь).")
-        return 1
-
-    expected_role = "admin" if role_choice == "1" else "user"
-    if expected_role == "admin":
-        print_fn("(Подсказка для первого запуска: логин admin, пароль admin)")
-
-    try:
-        login = input_fn("Логин: ").strip()
-        password = input_fn("Пароль: ").strip()
-    except (EOFError, KeyboardInterrupt):
+        print_fn("")
+        print_fn("Опрос прерван.")
+        print_fn("Результат не сохранён: опрос нужно пройти до конца.")
         return 1
 
     try:
-        account = auth.authenticate(login, password, expected_role=expected_role)
-    except AuthError as error:
-        print_fn(f"! Ошибка входа: {error}")
-        return 1
-
-    if account.role == "admin":
-        return run_admin_menu(account, auth, input_fn, print_fn)
-
-    try:
-        source = JsonSource(methods_folder) if methods_folder is not None else JsonSource()
-        all_methods = source.load_methods()
-    except SourceError as error:
-        print_fn(f"Не удалось загрузить методики: {error}")
-        return 1
-
-    selected_methods = select_two_methods(all_methods, input_fn, print_fn)
-
-    try:
-        session = SurveySession(selected_methods)
+        session = SurveySession(selected)
     except SessionError as error:
-        print_fn(f"Ошибка запуска опроса: {error}")
+        print_fn(f"Не удалось начать опрос: {error}")
         return 1
 
     print_fn("")
-    print_fn(f"Добро пожаловать, {account.login}! Выбрано методик: 2, вопросов: {session.progress().total}")
+    print_fn(f"Здравствуйте, {account.login}! Методик: {len(selected)}, вопросов: {session.progress().total}")
 
     if not run_survey(session, input_fn, print_fn):
         print_fn("Результат не сохранён: опрос нужно пройти до конца.")
         return 1
 
-    effective_respondent = respondent_id or account.login
-    portrait = collect(session.finish(), effective_respondent)
+    portrait = collect(session.finish(), respondent_id or account.login)
+    selected_ids = [method.id for method in selected]
 
-    saved_path = auth.save_user_result(account.login, portrait)
     try:
+        auth.save_user_result(account.login, portrait)
         Path(out_path).write_text(portrait.to_json() + "\n", encoding="utf-8")
     except OSError as error:
         print_fn("")
@@ -292,14 +350,58 @@ def run(methods_folder: str | Path | None = None, out_path: str | Path = "portra
         return 1
 
     print_fn("")
-    print_fn(f"Опрос завершён! Данные сохранены ({saved_path}).")
+    print_fn(f"Опрос завершён. Результат сохранён в файл {out_path}")
+
     try:
-        show_res = input_fn("Хотите посмотреть свои результаты прямо сейчас? (д/н): ").strip().lower()
+        answer = input_fn("Хотите посмотреть свои результаты? (д/н): ").strip().lower()
     except (EOFError, KeyboardInterrupt):
-        show_res = "н"
-
-    if show_res in ("д", "да", "y", "yes"):
+        answer = "н"
+    if answer in ("д", "да", "y", "yes"):
         print_fn("")
-        print_fn(to_text(portrait))
-
+        print_fn(to_text(portrait, selected_ids))
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Полный сценарий
+# ---------------------------------------------------------------------------
+
+
+def run(methods_folder: str | Path | None = None, out_path: str | Path = "portrait.json",
+        respondent_id: str | None = None,
+        input_fn: InputFn = input, print_fn: PrintFn = print,
+        auth: AuthManager | None = None) -> int:
+    """Полный сценарий: загрузка методик → выбор роли и вход → меню админа или опрос по 2 методикам.
+
+    auth — хранилище учётных записей; по умолчанию data/users.json и папка results/
+    (тесты передают своё во временной папке).
+
+    Возвращает код завершения программы: 0 — успешно, 1 — ошибка, неудачный вход или опрос прерван.
+    """
+    try:
+        source = JsonSource(methods_folder) if methods_folder is not None else JsonSource()
+        all_methods = source.load_methods()
+        if not all_methods:
+            raise SessionError("Нет ни одной методики для опроса")
+    except (SourceError, SessionError) as error:
+        # Источник вопросов недоступен — понятное сообщение и остановка
+        print_fn(f"Не удалось загрузить методики: {error}")
+        return 1
+
+    if auth is None:
+        auth = AuthManager()
+
+    try:
+        role = ask_role(input_fn, print_fn)
+        account = login(auth, role, input_fn, print_fn)
+    except (EOFError, KeyboardInterrupt):
+        print_fn("")
+        print_fn("Вход прерван.")
+        return 1
+    if account is None:
+        print_fn("Вход не выполнен: превышено число попыток.")
+        return 1
+
+    if account.role == "admin":
+        return run_admin_menu(account, auth, input_fn, print_fn)
+    return run_user(account, auth, all_methods, out_path, respondent_id, input_fn, print_fn)

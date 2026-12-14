@@ -10,6 +10,7 @@ import csv
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
+import hmac
 import json
 from pathlib import Path
 
@@ -99,12 +100,18 @@ class AuthManager:
         """Проверяет логин, пароль и (опционально) выбранную роль при входе."""
         clean_login = login.strip()
         account = self._users.get(clean_login)
-        if account is None or account.password_hash != hash_password(password):
+        if account is None or not hmac.compare_digest(account.password_hash, hash_password(password)):
             raise AuthError("Неверный логин или пароль.")
         if expected_role is not None and account.role != expected_role:
             role_name = "администратора" if expected_role == "admin" else "пользователя"
             raise AuthError(f"Эта учётная запись не имеет прав {role_name}.")
         return account
+
+    def has_default_password(self, login: str) -> bool:
+        """True, если у администратора всё ещё стандартный пароль «admin» — его стоит сменить."""
+        account = self._users.get(login)
+        return (account is not None and account.role == "admin"
+                and hmac.compare_digest(account.password_hash, hash_password(DEFAULT_ADMIN_PASSWORD)))
 
     def change_admin_password(self, admin_login: str, new_password: str) -> None:
         """Меняет личный пароль администратора (не более 12 символов)."""
@@ -137,6 +144,11 @@ class AuthManager:
         """Возвращает список логинов всех созданных пользователей."""
         return [acc.login for acc in self._users.values() if acc.role == "user"]
 
+    @property
+    def excel_path(self) -> Path:
+        """Общая таблица ответов всех пользователей (CSV с разделителем «;», открывается в Excel)."""
+        return self.results_dir / "all_results_excel.csv"
+
     def save_user_result(self, user_login: str, portrait: Portrait) -> Path:
         """Сохраняет результат прохождения в JSON и обновляет общую таблицу CSV для Excel."""
         self.results_dir.mkdir(parents=True, exist_ok=True)
@@ -149,7 +161,7 @@ class AuthManager:
 
     def _append_to_csv_summary(self, user_login: str, timestamp: str, portrait: Portrait) -> None:
         """Добавляет сводную строку ответов в CSV-файл (открывается в Excel)."""
-        csv_path = self.results_dir / "all_results_excel.csv"
+        csv_path = self.excel_path
         file_exists = csv_path.exists()
 
         passed_methods = [
