@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
+from collections.abc import Collection
 
 from portrait.core.contracts import METHODS
 from portrait.core.errors import InvalidResultError
@@ -154,24 +155,34 @@ def _format_number(value: int | float) -> str:
     return str(value)
 
 
-def to_text(portrait: Portrait) -> str:
+def to_text(portrait: Portrait, method_ids: Collection[str] | None = None) -> str:
     """Переводит «Портрет личности» в читаемый текст для экрана или файла.
 
     Методики с результатом показываются подробно, методики без данных —
     коротким списком в конце, чтобы отчёт не растягивался.
+
+    method_ids — показать только эти методики (например, две, которые выбрал
+    пользователь). Сам портрет не меняется: в JSON по-прежнему все 20 позиций.
     """
-    summary = portrait.summary()
+    shown = [
+        (number, result) for number, result in enumerate(portrait.results, start=1)
+        if method_ids is None or result.method_id in method_ids
+    ]
+    summary = {str(status): 0 for status in Status}
+    for _, result in shown:
+        summary[str(result.status)] += 1
+
     lines = [
         "ПОРТРЕТ ЛИЧНОСТИ",
         f"Респондент: {portrait.respondent_id}",
         f"Дата: {portrait.created_at.replace('T', ' ')}",
         "",
-        f"Методик: {len(portrait.results)} — готово {summary['ok']}, частично {summary['partial']}, "
+        f"Методик: {len(shown)} — готово {summary['ok']}, частично {summary['partial']}, "
         f"ошибок {summary['error']}, нет данных {summary['no_data']}",
     ]
 
     no_data_lines = []
-    for number, result in enumerate(portrait.results, start=1):
+    for number, result in shown:
         if result.status == Status.NO_DATA:
             reason = f" — {result.errors[0]}" if result.errors else ""
             no_data_lines.append(f"  {number}. {result.method_name}{reason}")
