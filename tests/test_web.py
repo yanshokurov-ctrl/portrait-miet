@@ -135,7 +135,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("не более 12 символов", page)
         _, page = admin.post("/admin_action", {"action": "create_user", "new_login": "petr", "new_pass": "x" * 12})
         self.assertIn("Пользователь «petr» создан.", page)
-        self.assertIn('<span class="chip">petr</span>', page)
+        self.assertIn('<span>petr</span>', page)
         _, page = admin.post("/admin_action", {"action": "change_pass", "admin_pass": "новый"})
         self.assertIn("Пароль администратора изменён.", page)
         _, page = admin.post("/admin_action", {"action": "что-то"})
@@ -144,6 +144,35 @@ class WebTests(unittest.TestCase):
         code, csv_text = admin.get("/export_csv")
         self.assertEqual(code, 200)
         self.assertIn("Пока нет данных", csv_text)
+
+    def test_admin_deletes_user(self):
+        user = self.user_ready()  # ivan сейчас на сайте
+        admin, _ = self.login("admin", "admin", "admin")
+        _, page = admin.get("/admin")
+        self.assertIn('name="action" value="delete_user"', page)
+        self.assertIn("Удалить пользователя «ivan»?", page)
+
+        _, page = admin.post("/admin_action", {"action": "delete_user", "login": "ivan"})
+        self.assertIn("Пользователь «ivan» удалён.", page)
+        self.assertIn("Пользователи (0)", page)
+        self.assertEqual(self.auth.list_users(), [])
+
+        # Удалённый пользователь сразу выходит и больше не может войти
+        _, page = user.get("/select")
+        self.assertIn("Сессия не найдена", page)
+        _, page = Browser(self.base).post("/login", {"role": "user", "login": "ivan", "password": "pass1"})
+        self.assertIn("Неверный логин или пароль", page)
+
+        _, page = admin.post("/admin_action", {"action": "delete_user", "login": "ivan"})
+        self.assertIn("не найден", page)
+        _, page = admin.post("/admin_action", {"action": "delete_user", "login": "admin"})
+        self.assertIn("Администратора удалить нельзя", page)
+
+    def test_user_cannot_delete_users(self):
+        browser = self.user_ready()
+        _, page = browser.post("/admin_action", {"action": "delete_user", "login": "ivan"})
+        self.assertIn("Сессия не найдена", page)
+        self.assertEqual(self.auth.list_users(), ["ivan"])
 
     def test_user_cannot_open_admin_pages(self):
         browser = self.user_ready()

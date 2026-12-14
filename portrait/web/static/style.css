@@ -351,7 +351,26 @@ details.results[open] > summary { margin-bottom: 26px; }
   border-radius: 999px;
   background: var(--pill-bg);
   color: var(--pill-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
 }
+.chip-delete {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.12);
+  color: inherit;
+  font-size: 11px;
+  line-height: 22px;
+  cursor: pointer;
+}
+[data-theme="dark"] .chip-delete { background: rgba(255, 255, 255, 0.14); }
+.chip-delete:hover { background: #d93b3b; color: #fff; }
+.chip-delete:focus-visible { outline: 2px solid #6f8dff; outline-offset: 2px; }
 
 .table-wrap { width: 100%; overflow: auto; max-height: 460px; border-radius: 22px; background: var(--pill-bg); box-shadow: var(--pill-shadow); }
 .table { width: 100%; border-collapse: collapse; font-size: 14px; color: var(--pill-text); }

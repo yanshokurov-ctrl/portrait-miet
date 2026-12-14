@@ -6,7 +6,7 @@
 
 Сайт повторяет консольную программу:
 - вход с выбором роли «Пользователь» / «Администратор»;
-- администратор создаёт пользователей, меняет личный пароль (не более 12 символов),
+- администратор создаёт и удаляет пользователей, меняет личный пароль (не более 12 символов),
   смотрит ответы пользователей и скачивает их таблицей для Excel;
 - пользователь заполняет анкету (ФИО, группа), выбирает ровно 2 методики,
   проходит их с кнопками «назад» / «дальше» и по желанию смотрит результаты.
@@ -210,6 +210,14 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             if action == "create_user":
                 account = self.auth.create_user(form.get("new_login", [""])[0], form.get("new_pass", [""])[0])
                 self._render_admin(admin, message=f"Пользователь «{account.login}» создан.")
+            elif action == "delete_user":
+                login = form.get("login", [""])[0]
+                self.auth.delete_user(login)
+                # Удалённый пользователь сразу выходит со всех устройств
+                for sid in [sid for sid, data in self.sessions.items()
+                            if data["role"] == "user" and data["login"] == login.strip()]:
+                    del self.sessions[sid]
+                self._render_admin(admin, message=f"Пользователь «{login.strip()}» удалён.")
             elif action == "change_pass":
                 self.auth.change_admin_password(admin["login"], form.get("admin_pass", [""])[0])
                 self._render_admin(admin, message="Пароль администратора изменён.")

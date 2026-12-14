@@ -145,6 +145,22 @@ class AuthManager:
         self._save()
         return account
 
+    def delete_user(self, login: str) -> None:
+        """Удаляет пользователя (вызывается администратором).
+
+        Удалить можно только обычного пользователя: администратора этим методом
+        удалить нельзя. Уже сохранённые ответы пользователя остаются в results/
+        и в таблице для Excel — удаляется только возможность входа.
+        """
+        clean_login = login.strip()
+        account = self._users.get(clean_login)
+        if account is None:
+            raise AuthError(f"Пользователь «{clean_login}» не найден.")
+        if account.role != "user":
+            raise AuthError("Администратора удалить нельзя.")
+        del self._users[clean_login]
+        self._save()
+
     def list_users(self) -> list[str]:
         """Возвращает список логинов всех созданных пользователей."""
         return [acc.login for acc in self._users.values() if acc.role == "user"]

@@ -18,6 +18,13 @@
   }
   label();
 
+  // Подтверждение опасных действий (удаление пользователя)
+  document.querySelectorAll("form[data-confirm]").forEach(function (f) {
+    f.addEventListener("submit", function (event) {
+      if (!window.confirm(f.dataset.confirm)) event.preventDefault();
+    });
+  });
+
   // Выбор методик: счётчик «Выбрано N из 2», лишние варианты блокируются
   var form = document.getElementById("methods-form");
   if (form) {
