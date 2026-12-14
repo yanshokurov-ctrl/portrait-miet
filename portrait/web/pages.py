@@ -67,7 +67,7 @@ def layout(title: str, body: str, logged_in: bool = False) -> str:
       <button class="ghost" id="theme-toggle" type="button">Тёмные поля</button>
       {logout}
     </div>
-    <img class="logo" src="{static_url('miet_logo.png')}" alt="МИЭТ — Национальный исследовательский университет">
+    <img class="logo" src="{static_url('miet_logo.svg')}" alt="МИЭТ — Национальный исследовательский университет">
   </header>
   <main>
 {body}
