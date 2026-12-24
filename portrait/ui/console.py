@@ -236,9 +236,12 @@ def login(auth: AuthManager, role: str, input_fn: InputFn, print_fn: PrintFn) ->
 
 
 def run_admin_menu(admin: UserAccount, auth: AuthManager,
-                   input_fn: InputFn, print_fn: PrintFn) -> int:
+                   input_fn: InputFn, print_fn: PrintFn, all_methods: list[MethodBlock] | None = None) -> int:
     """Меню администратора: создание и удаление пользователей, просмотр их паролей,
-    смена своего пароля, таблица ответов для Excel."""
+    смена своего пароля, файл ответов для Excel.
+
+    all_methods — загруженные методики: по ним в файле Excel подписываются все вопросы.
+    """
     if auth.has_default_password(admin.login):
         print_fn("! У администратора стандартный пароль. Смените его (пункт 2).")
 
@@ -248,7 +251,7 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
         print_fn(f"ПАНЕЛЬ АДМИНИСТРАТОРА ({admin.login})")
         print_fn("  1 — Создать нового пользователя (логин и пароль)")
         print_fn(f"  2 — Изменить пароль администратора (не более {MAX_PASSWORD_LENGTH} символов)")
-        print_fn("  3 — Список пользователей и файл ответов для Excel")
+        print_fn("  3 — Список пользователей и файл ответов для Excel (.xlsx)")
         print_fn("  4 — Удалить пользователя")
         print_fn("  5 — Показать пароль пользователя")
         print_fn("  0 — Выйти из программы")
@@ -268,11 +271,15 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
             elif choice == "3":
                 users = auth.list_users()
                 print_fn(f"Созданные пользователи ({len(users)}): {', '.join(users) if users else 'пока нет'}")
-                excel_file = auth.excel_path
-                if excel_file.exists():
-                    print_fn(f"Таблица ответов для Excel: {excel_file.resolve()}")
-                else:
-                    print_fn("Ответов пока нет: таблица для Excel появится после первого прохождения.")
+                if not auth.load_saved_results():
+                    print_fn("Ответов пока нет: файл для Excel появится после первого прохождения.")
+                    continue
+                # Файл Excel собирается заново, чтобы в нём были все прохождения на этот момент
+                auth.results_dir.mkdir(parents=True, exist_ok=True)
+                auth.xlsx_path.write_bytes(auth.build_xlsx(all_methods or []))
+                print_fn(f"Файл для Excel (лист на методику, строка на прохождение): {auth.xlsx_path.resolve()}")
+                if auth.excel_path.exists():
+                    print_fn(f"Общая таблица CSV (строка на методику): {auth.excel_path.resolve()}")
             elif choice == "4":
                 users = auth.list_users()
                 if not users:
@@ -302,6 +309,8 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
                 print_fn("! Неизвестная команда. Введите 1, 2, 3, 4, 5 или 0.")
         except AuthError as error:
             print_fn(f"! Ошибка: {error}")
+        except OSError as error:
+            print_fn(f"! Не удалось записать файл: {error}")
         except (EOFError, KeyboardInterrupt):
             print_fn("")
             return 0
@@ -458,5 +467,5 @@ def run(methods_folder: str | Path | None = None, out_path: str | Path = "portra
         return 1
 
     if account.role == "admin":
-        return run_admin_menu(account, auth, input_fn, print_fn)
+        return run_admin_menu(account, auth, input_fn, print_fn, all_methods)
     return run_user(account, auth, all_methods, out_path, respondent_id, input_fn, print_fn)

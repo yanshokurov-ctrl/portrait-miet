@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+from collections.abc import Iterable
 from datetime import datetime
 import hashlib
 import hmac
@@ -15,7 +16,9 @@ import json
 from pathlib import Path
 
 from portrait.core.collector import STATUS_TITLES
-from portrait.core.models import Portrait, Status
+from portrait.core.contracts import MethodBlock
+from portrait.core.excel import SavedResult, build_results_workbook
+from portrait.core.models import MethodResult, Portrait, Status
 
 MAX_PASSWORD_LENGTH = 12
 DEFAULT_ADMIN_LOGIN = "admin"
@@ -237,6 +240,34 @@ class AuthManager:
     def excel_path(self) -> Path:
         """Общая таблица ответов всех пользователей (CSV с разделителем «;», открывается в Excel)."""
         return self.results_dir / "all_results_excel.csv"
+
+    @property
+    def xlsx_path(self) -> Path:
+        """Файл Excel: лист на методику, строка на прохождение (собирается заново по запросу)."""
+        return self.results_dir / "portrait_results.xlsx"
+
+    def load_saved_results(self) -> list[SavedResult]:
+        """Читает все сохранённые прохождения (JSON в results_dir), от старых к новым.
+
+        Повреждённые или чужие файлы пропускаются: из-за одного файла выгрузка не должна ломаться.
+        """
+        saved = []
+        if not self.results_dir.is_dir():
+            return saved
+        for path in sorted(self.results_dir.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                results = [MethodResult.from_dict(item) for item in data["results"]]
+                saved.append(SavedResult(user=dict(data.get("user") or {}),
+                                         created_at=str(data.get("created_at", "")), results=results))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        saved.sort(key=lambda item: item.created_at)
+        return saved
+
+    def build_xlsx(self, methods: Iterable[MethodBlock] = ()) -> bytes:
+        """Собирает файл Excel по всем сохранённым прохождениям (см. portrait.core.excel)."""
+        return build_results_workbook(self.load_saved_results(), methods)
 
     def save_user_result(self, user_login: str, portrait: Portrait, profile: Profile | None = None) -> Path:
         """Сохраняет результат прохождения в JSON и дописывает строки в общую таблицу для Excel.

@@ -10,7 +10,7 @@ from portrait.core.models import (
     Question,
     QuestionType,
     ScaleScore,
-    TextAnswer,
+    AnswerRecord,
     Status,
 )
 
@@ -143,21 +143,31 @@ class MethodResultTests(unittest.TestCase):
         self.assertEqual(result.status, Status.NO_DATA)
         self.assertEqual(result.scores, [])
 
-    def test_text_answers_round_trip(self):
+    def test_answers_round_trip(self):
+        answers = [AnswerRecord("m15_q01", 1, "Задание 1. Условие\nа) Можно ли?", "Нет"),
+                   AnswerRecord("m15_q02", 2, "Задание 1. Условие\nб) Вопрос?", "Потому что", written=True)]
         result = MethodResult("m15", "Методика", Status.OK, scores=[ScaleScore("Шкала", 5)], answered=2, total=2,
-                              text_answers=[TextAnswer("m15_q02", "Задание 1. Условие\nб) Вопрос?", "Потому что")])
+                              answers=answers)
+        self.assertEqual(result.text_answers, answers[1:])
         data = result.to_dict()
-        self.assertEqual(data["text_answers"], [{"question_id": "m15_q02", "question": "Задание 1. Условие\nб) Вопрос?",
-                                                 "answer": "Потому что"}])
+        self.assertEqual(data["answers"][1], {"question_id": "m15_q02", "number": 2,
+                                              "question": "Задание 1. Условие\nб) Вопрос?",
+                                              "answer": "Потому что", "written": True})
         self.assertEqual(MethodResult.from_dict(data), result)
-        # Старые файлы результатов без text_answers тоже читаются
-        del data["text_answers"]
-        self.assertEqual(MethodResult.from_dict(data).text_answers, [])
 
-    def test_text_answer_label(self):
-        self.assertEqual(TextAnswer("q", "Задание 1. Длинное условие\nб) Вопрос?", "x").label, "Задание 1. б) Вопрос?")
-        self.assertEqual(TextAnswer("q", "Короткий вопрос", "x").label, "Короткий вопрос")
-        long_label = TextAnswer("q", "Задание 6. " + "очень " * 40, "x").label
+        # Старые файлы: без answers, но с text_answers (только письменные) или вообще без ответов
+        del data["answers"]
+        self.assertEqual(MethodResult.from_dict(data).answers, [])
+        data["text_answers"] = [{"question_id": "m15_q02", "question": "Вопрос?", "answer": "Потому что"}]
+        old = MethodResult.from_dict(data)
+        self.assertEqual(old.text_answers[0].answer, "Потому что")
+        self.assertTrue(old.answers[0].written)
+
+    def test_answer_label(self):
+        self.assertEqual(AnswerRecord("q", 1, "Задание 1. Длинное условие\nб) Вопрос?", "x").label,
+                         "Задание 1. б) Вопрос?")
+        self.assertEqual(AnswerRecord("q", 1, "Короткий вопрос", "x").label, "Короткий вопрос")
+        long_label = AnswerRecord("q", 1, "Задание 6. " + "очень " * 40, "x").label
         self.assertLessEqual(len(long_label), 90)
         self.assertTrue(long_label.endswith("…"))
 

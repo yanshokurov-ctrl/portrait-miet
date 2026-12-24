@@ -18,6 +18,7 @@ from pathlib import Path
 
 from portrait.core.auth import AuthManager
 from portrait.web.app import PortraitWebHandler
+from tests.test_excel import read_workbook
 
 REAL_METHODS = Path(__file__).resolve().parent.parent / "portrait" / "methods" / "data"
 FIXTURES = Path(__file__).parent / "fixtures" / "methods"
@@ -41,6 +42,11 @@ class Browser:
 
     def get(self, path):
         return self._open(path, None)
+
+    def get_file(self, path):
+        """Скачивает файл: (код, заголовки, байты)."""
+        with self.opener.open(self.base + path, None, timeout=5) as response:
+            return response.status, response.headers, response.read()
 
     def post(self, path, form):
         return self._open(path, urllib.parse.urlencode(form, doseq=True).encode())
@@ -146,6 +152,9 @@ class WebTests(unittest.TestCase):
         code, csv_text = admin.get("/export_csv")
         self.assertEqual(code, 200)
         self.assertIn("Пока нет данных", csv_text)
+        code, headers, content = admin.get_file("/export_xlsx")
+        self.assertEqual(code, 200)
+        self.assertEqual(list(read_workbook(content)), ["Нет данных"])
 
     def test_admin_deletes_user(self):
         user = self.user_ready()  # ivan сейчас на сайте
@@ -197,8 +206,9 @@ class WebTests(unittest.TestCase):
         browser = self.user_ready()
         _, page = browser.get("/admin")
         self.assertIn("Сессия не найдена", page)
-        _, page = browser.get("/export_csv")
-        self.assertIn("Сессия не найдена", page)
+        for path in ("/export_csv", "/export_xlsx"):
+            _, page = browser.get(path)
+            self.assertIn("Сессия не найдена", page)
         _, page = browser.post("/admin_action", {"action": "create_user", "new_login": "x", "new_pass": "x"})
         self.assertIn("Сессия не найдена", page)
 
@@ -281,6 +291,21 @@ class WebTests(unittest.TestCase):
         self.assertEqual(m15_row[-1].count("Ответ: "), 15)
         _, page = admin.get("/admin")
         self.assertIn("Ответ: Обоснование 15", page)
+        self.assertIn('href="/export_xlsx"', page)
+
+        # Файл Excel: лист на методику, в строке — анкета, баллы и варианты ответов
+        code, headers, content = admin.get_file("/export_xlsx")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.assertIn('attachment; filename="portrait_results_', headers["Content-Disposition"])
+        book = read_workbook(content)
+        self.assertEqual([name[:3] for name in book], ["m14", "m15"])
+        header, row = book[next(name for name in book if name.startswith("m15"))]
+        self.assertEqual(row[1:6], ["ivan", "Иванов Иван", "ПИ-21", "Женский", 17])
+        first_question = header.index(next(cell for cell in header if str(cell).startswith("1. ")))
+        self.assertEqual(len(header) - first_question, 23)
+        self.assertEqual(row[first_question], "Да")  # выбран первый вариант
+        self.assertEqual(row[first_question + 1], "Обоснование 1\nвторая строка <b>")
 
     def test_full_survey_with_back(self):
         browser = self.user_ready()

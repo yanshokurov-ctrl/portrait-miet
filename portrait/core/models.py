@@ -223,48 +223,63 @@ class ScaleScore:
         return cls(scale=data["scale"], raw=data["raw"], level=data.get("level"))
 
 
-@dataclass
-class TextAnswer:
-    """Письменный ответ пользователя (вопрос с вводом текста с клавиатуры).
+def question_label(text: str, limit: int = 90) -> str:
+    """Короткая подпись вопроса для отчёта и таблицы.
 
-    Баллы за такие ответы автоматически не считаются — их оценивает эксперт,
-    поэтому сам текст сохраняется в результате как есть.
-
-    question_id — id вопроса (например, "m15_q02");
-    question    — полный текст вопроса;
-    answer      — что написал пользователь.
+    У длинных вопросов с подпунктами («Задание 1. <условие>\nб) <вопрос>»)
+    берутся номер задания и последняя строка; всё сокращается до limit символов.
     """
-
-    question_id: str
-    question: str
-    answer: str
-
-    @property
-    def label(self) -> str:
-        """Короткая подпись вопроса для отчёта и таблицы.
-
-        У длинных вопросов с подпунктами («Задание 1. <условие>\nб) <вопрос>»)
-        берутся начало и последняя строка, остальное сокращается до ~90 символов.
-        """
-        lines = [line.strip() for line in self.question.splitlines() if line.strip()]
-        if not lines:
-            return self.question_id
-        first = _shorten(lines[0], 90)
-        if len(lines) == 1:
-            return first
-        start = lines[0].split(".")[0] if lines[0].startswith("Задание") else first
-        return f"{start}. {_shorten(lines[-1], 90)}"
-
-    def to_dict(self) -> dict:
-        return {"question_id": self.question_id, "question": self.question, "answer": self.answer}
-
-    @classmethod
-    def from_dict(cls, data: dict) -> TextAnswer:
-        return cls(question_id=data["question_id"], question=data.get("question", ""), answer=data["answer"])
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    if len(lines) == 1:
+        return _shorten(lines[0], limit)
+    start = lines[0].split(".")[0] if lines[0].startswith("Задание") else _shorten(lines[0], limit)
+    return f"{start}. {_shorten(lines[-1], limit)}"
 
 
 def _shorten(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+    """Сокращает текст до limit символов, по возможности не разрывая слово."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    if " " in cut[limit // 2:]:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:—-") + "…"
+
+
+@dataclass
+class AnswerRecord:
+    """Ответ пользователя на один вопрос — так, как он сохраняется в результате.
+
+    question_id — id вопроса (например, "m15_q02");
+    number      — номер вопроса в методике (1, 2, ...);
+    question    — полный текст вопроса;
+    answer      — что выбрал пользователь (подпись варианта, например «Скорее согласен»)
+                  или что написал сам;
+    written     — True, если ответ набран с клавиатуры (вопрос типа text): такие ответы
+                  автоматически не оцениваются, их проверяет эксперт.
+    """
+
+    question_id: str
+    number: int
+    question: str
+    answer: str
+    written: bool = False
+
+    @property
+    def label(self) -> str:
+        """Короткая подпись вопроса (см. question_label)."""
+        return question_label(self.question) or self.question_id
+
+    def to_dict(self) -> dict:
+        return {"question_id": self.question_id, "number": self.number, "question": self.question,
+                "answer": self.answer, "written": self.written}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> AnswerRecord:
+        return cls(question_id=data["question_id"], number=data.get("number", 0), question=data.get("question", ""),
+                   answer=data["answer"], written=data.get("written", False))
 
 
 @dataclass
@@ -278,7 +293,8 @@ class MethodResult:
     answered       — сколько вопросов отвечено;
     total          — сколько вопросов в методике;
     errors         — описания проблем (для статусов ERROR и NO_DATA — причина);
-    text_answers   — письменные ответы (вопросы с вводом текста), в порядке вопросов.
+    answers        — ответы пользователя по вопросам (выбранный вариант или свой текст),
+                     в порядке вопросов; пропущенных вопросов здесь нет.
     """
 
     method_id: str
@@ -289,7 +305,12 @@ class MethodResult:
     answered: int = 0
     total: int = 0
     errors: list[str] = field(default_factory=list)
-    text_answers: list[TextAnswer] = field(default_factory=list)
+    answers: list[AnswerRecord] = field(default_factory=list)
+
+    @property
+    def text_answers(self) -> list[AnswerRecord]:
+        """Только письменные ответы (набранные с клавиатуры)."""
+        return [item for item in self.answers if item.written]
 
     def __post_init__(self) -> None:
         # Статус может прийти строкой (например, из JSON) — приводим к Status.
@@ -326,7 +347,7 @@ class MethodResult:
             "answered": self.answered,
             "total": self.total,
             "errors": list(self.errors),
-            "text_answers": [answer.to_dict() for answer in self.text_answers],
+            "answers": [answer.to_dict() for answer in self.answers],
         }
 
     @classmethod
@@ -340,7 +361,9 @@ class MethodResult:
             answered=data.get("answered", 0),
             total=data.get("total", 0),
             errors=list(data.get("errors", [])),
-            text_answers=[TextAnswer.from_dict(item) for item in data.get("text_answers", [])],
+            answers=[AnswerRecord.from_dict(item) for item in data.get("answers", [])]
+            # Файлы, сохранённые до появления answers, хранили только письменные ответы
+            or [AnswerRecord.from_dict({**item, "written": True}) for item in data.get("text_answers", [])],
         )
 
 

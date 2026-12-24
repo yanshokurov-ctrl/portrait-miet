@@ -22,6 +22,7 @@ import argparse
 import mimetypes
 import urllib.parse
 import uuid
+from datetime import datetime
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -144,6 +145,8 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             self._render_admin(admin)
         elif path == "/export_csv" and admin:
             self._send_csv()
+        elif path == "/export_xlsx" and admin:
+            self._send_xlsx()
         elif path == "/profile" and user:
             profile = user.get("profile")
             if profile:
@@ -157,7 +160,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
                 self._render_select()
         elif path == "/survey" and user:
             self._render_survey(user)
-        elif path in ("/admin", "/export_csv", "/profile", "/select", "/survey"):
+        elif path in ("/admin", "/export_csv", "/export_xlsx", "/profile", "/select", "/survey"):
             self._html(pages.login_page("Сессия не найдена. Войдите заново."))
         else:
             self._html(pages.error_page("Такой страницы нет."), status=404)
@@ -238,6 +241,17 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         content = csv_path.read_bytes() if csv_path.exists() else "Пока нет данных\n".encode("utf-8-sig")
         self._send(200, content, "text/csv; charset=utf-8",
                    {"Content-Disposition": 'attachment; filename="all_results_excel.csv"'})
+
+    def _send_xlsx(self) -> None:
+        """Файл Excel: лист на методику, строка на прохождение — с баллами и вариантами ответов."""
+        try:
+            methods = self._load_methods()
+        except SourceError:
+            methods = []  # без методик заголовки вопросов строятся по сохранённым ответам
+        content = self.auth.build_xlsx(methods)
+        filename = f"portrait_results_{datetime.now():%Y-%m-%d}.xlsx"
+        self._send(200, content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                   {"Content-Disposition": f'attachment; filename="{filename}"'})
 
     # -- пользователь: анкета и выбор методик -------------------------------
 

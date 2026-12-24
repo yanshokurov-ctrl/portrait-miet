@@ -414,7 +414,12 @@ def admin_page(admin_login: str, users: list[tuple[str, str | None]], table: tup
       <div class="panel">
         <h2>Ответы пользователей</h2>
         {answers}
-        <a class="pill w-l small" href="/export_csv">Скачать для Excel</a>
+        <div class="row">
+          <a class="pill w-l small" href="/export_xlsx">Скачать для Excel</a>
+          <a class="pill w-m small" href="/export_csv">CSV</a>
+        </div>
+        <p class="hint">В файле Excel — лист на каждую методику и строка на каждое прохождение:
+          анкета, баллы по шкалам и выбранные варианты ответов. CSV — прежняя таблица, строка на методику.</p>
       </div>
     </div>"""
     return layout("Панель администратора", body, logged_in=True)

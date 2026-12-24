@@ -27,7 +27,7 @@ from collections.abc import Collection
 
 from portrait.core.contracts import METHODS
 from portrait.core.errors import InvalidResultError
-from portrait.core.models import MethodResult, Portrait, ScaleScore, Status, TextAnswer
+from portrait.core.models import MethodResult, Portrait, ScaleScore, Status, AnswerRecord
 
 # Как статусы называются в отчёте для пользователя
 STATUS_TITLES = {
@@ -126,9 +126,9 @@ def validate_result(result: object) -> None:
         problems.append("interpretation должно быть строкой")
     if not isinstance(result.errors, list) or not all(isinstance(error, str) for error in result.errors):
         problems.append("errors должен быть списком строк")
-    if not isinstance(result.text_answers, list) or not all(
-            isinstance(item, TextAnswer) and isinstance(item.answer, str) for item in result.text_answers):
-        problems.append("text_answers должен быть списком TextAnswer")
+    if not isinstance(result.answers, list) or not all(
+            isinstance(item, AnswerRecord) and isinstance(item.answer, str) for item in result.answers):
+        problems.append("answers должен быть списком AnswerRecord")
 
     counts_ok = True
     for field_name in ("answered", "total"):

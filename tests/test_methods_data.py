@@ -191,6 +191,10 @@ class MethodKeysTests(unittest.TestCase):
         self.assertEqual(result.text_answers[0].label,
                          "Задание 1. б) Что нужно сделать, чтобы этот вывод стал обоснованным?")
         self.assertTrue(all(len(item.label) <= 110 for item in result.text_answers))
+        # Кроме письменных, сохраняются и выбранные варианты: подпись, которую видел пользователь
+        self.assertEqual(len(result.answers), 23)
+        self.assertEqual((result.answers[0].number, result.answers[0].answer, result.answers[0].written),
+                         (1, "Да", False))
 
         # Пропущенные письменные вопросы в список не попадают
         answers = {q.id: (Answer.skip(q.id) if q.order == 2 else Answer(q.id, value_for(q.order, q)))
@@ -198,6 +202,16 @@ class MethodKeysTests(unittest.TestCase):
         result = METHODS_BY_ID["m15"].process(answers)
         self.assertEqual(len(result.text_answers), 14)
         self.assertNotIn("m15_q02", [item.question_id for item in result.text_answers])
+
+    def test_answers_keep_option_labels(self):
+        # m02: шкала 1–5, ответ сохраняется подписью варианта
+        result, _ = run_method("m02", everywhere(5))
+        self.assertEqual(len(result.answers), 16)
+        labels = {option.value: option.label for option in METHODS_BY_ID["m02"].get_questions()[0].options}
+        self.assertEqual({item.answer for item in result.answers}, {labels[5]})
+        # m04: ответы-строки из вариантов
+        result, _ = run_method("m04", lambda number, question: question.options[1].value)
+        self.assertEqual(result.answers[0].answer, METHODS_BY_ID["m04"].get_questions()[0].options[1].label)
 
     def test_m16_need_for_cognition(self):
         reverse = {3, 4, 5, 7, 8, 9, 12, 16, 17}

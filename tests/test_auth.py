@@ -10,7 +10,7 @@ from pathlib import Path
 
 from portrait.core.auth import CSV_HEADER, AuthError, AuthManager, Profile, validate_password, validate_profile
 from portrait.core.collector import collect
-from portrait.core.models import MethodResult, ScaleScore, Status, TextAnswer
+from portrait.core.models import MethodResult, ScaleScore, Status, AnswerRecord
 
 
 class AuthManagerTests(unittest.TestCase):
@@ -142,8 +142,10 @@ class AuthManagerTests(unittest.TestCase):
 
     def test_text_answers_in_table(self):
         result = MethodResult("m15", "Тест", Status.OK, scores=[ScaleScore("Шкала", 1)], answered=2, total=2,
-                              text_answers=[TextAnswer("m15_q02", "Задание 1. Условие\nб) Что сделать?", "Проверить; на свету"),
-                                            TextAnswer("m15_q05", "Обоснуй свой выбор.", "Так логично")])
+                              answers=[AnswerRecord("m15_q01", 1, "Задание 1. Условие\nа) Можно ли?", "Нет"),
+                                       AnswerRecord("m15_q02", 2, "Задание 1. Условие\nб) Что сделать?",
+                                                    "Проверить; на свету", written=True),
+                                       AnswerRecord("m15_q05", 5, "Обоснуй свой выбор.", "Так логично", written=True)])
         self.auth.save_user_result("ivan", collect([result], "ivan"), Profile("Иванов Иван", "ПИ-21", "Мужской", 17))
         header, rows = self.auth.read_results_table()
         self.assertEqual(header[-1], "Письменные ответы")

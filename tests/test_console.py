@@ -21,6 +21,7 @@ from portrait.core.models import Answer, Option, Question, QuestionType, Status
 from portrait.sources.json_source import JsonSource
 from portrait.core.auth import AuthManager
 from portrait.ui.console import parse_answer, run, run_survey, select_methods
+from tests.test_excel import read_workbook
 
 FIXTURES = Path(__file__).parent / "fixtures" / "methods"
 
@@ -241,6 +242,23 @@ class RunTests(unittest.TestCase):
         rows = self.auth.excel_path.read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(";ivan;Иванов Иван;ПИ-21;Женский;17;" in row for row in rows[1:]))
+
+    def test_admin_builds_xlsx(self):
+        code, console = self.run_console(["1", "admin", "admin", "3", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn("Ответов пока нет", console.text)
+        self.assertFalse(self.auth.xlsx_path.exists())
+
+        self.run_console(USER_INPUT + ["н"])
+        code, console = self.run_console(["1", "admin", "admin", "3", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn(f"Файл для Excel (лист на методику, строка на прохождение): {self.auth.xlsx_path.resolve()}",
+                      console.text)
+        book = read_workbook(self.auth.xlsx_path.read_bytes())
+        self.assertEqual([name[:3] for name in book], ["m01", "m02"])
+        header, row = book[next(iter(book))]
+        self.assertEqual(row[1:6], ["ivan", "Иванов Иван", "ПИ-21", "Женский", 17])
+        self.assertEqual(len(header), len(row))
 
     def test_results_shown_only_on_request(self):
         code, console = self.run_console(USER_INPUT + ["н"])
