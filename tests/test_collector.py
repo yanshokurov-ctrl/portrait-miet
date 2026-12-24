@@ -5,7 +5,7 @@ import unittest
 from portrait.core.collector import collect, to_text, validate_result
 from portrait.core.contracts import METHODS
 from portrait.core.errors import InvalidResultError
-from portrait.core.models import MethodResult, Portrait, ScaleScore, Status
+from portrait.core.models import MethodResult, Portrait, ScaleScore, Status, TextAnswer
 
 
 def ok_result(method_id: str, raw: int = 10) -> MethodResult:
@@ -126,6 +126,21 @@ class ValidateResultTests(unittest.TestCase):
 
 
 class ToTextTests(unittest.TestCase):
+
+    def test_text_answers_shown(self):
+        result = MethodResult("m15", METHODS["m15"], Status.OK, scores=[ScaleScore("Шкала", 1)], answered=1, total=1,
+                              text_answers=[TextAnswer("m15_q02", "Задание 1. Условие\nб) Что нужно сделать?",
+                                                       "Поставить второе растение\nна свет")])
+        text = to_text(collect([result], "student-01"), ["m15"])
+        self.assertIn("Письменные ответы:", text)
+        self.assertIn("— Задание 1. б) Что нужно сделать?", text)
+        self.assertIn("     Поставить второе растение\n     на свет", text)
+
+    def test_bad_text_answers_rejected(self):
+        result = ok_result("m01", 6)
+        result.text_answers = ["просто строка"]
+        with self.assertRaisesRegex(InvalidResultError, "text_answers"):
+            validate_result(result)
 
     def setUp(self):
         results = [

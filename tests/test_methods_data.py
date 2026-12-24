@@ -179,6 +179,26 @@ class MethodKeysTests(unittest.TestCase):
         self.assertEqual(list(scores.values()), [8])
         self.assertIn("эксперт", result.interpretation)
 
+    def test_m15_text_answers_are_kept(self):
+        # Ответы, набранные с клавиатуры, не теряются: они попадают в результат как есть
+        def value_for(number, question):
+            return question.options[0].value if question.options else f"  мой ответ {number}  "
+        result, _ = run_method("m15", value_for)
+        text_questions = [q for q in METHODS_BY_ID["m15"].get_questions() if q.type == QuestionType.TEXT]
+        self.assertEqual(len(text_questions), 15)
+        self.assertEqual([item.question_id for item in result.text_answers], [q.id for q in text_questions])
+        self.assertEqual(result.text_answers[0].answer, "мой ответ 2")
+        self.assertEqual(result.text_answers[0].label,
+                         "Задание 1. б) Что нужно сделать, чтобы этот вывод стал обоснованным?")
+        self.assertTrue(all(len(item.label) <= 110 for item in result.text_answers))
+
+        # Пропущенные письменные вопросы в список не попадают
+        answers = {q.id: (Answer.skip(q.id) if q.order == 2 else Answer(q.id, value_for(q.order, q)))
+                   for q in METHODS_BY_ID["m15"].get_questions()}
+        result = METHODS_BY_ID["m15"].process(answers)
+        self.assertEqual(len(result.text_answers), 14)
+        self.assertNotIn("m15_q02", [item.question_id for item in result.text_answers])
+
     def test_m16_need_for_cognition(self):
         reverse = {3, 4, 5, 7, 8, 9, 12, 16, 17}
         _, scores = run_method("m16", by_reverse(7, 1, reverse))

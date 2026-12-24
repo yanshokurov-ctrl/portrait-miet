@@ -10,7 +10,7 @@ from pathlib import Path
 
 from portrait.core.auth import CSV_HEADER, AuthError, AuthManager, Profile, validate_password, validate_profile
 from portrait.core.collector import collect
-from portrait.core.models import MethodResult, ScaleScore, Status
+from portrait.core.models import MethodResult, ScaleScore, Status, TextAnswer
 
 
 class AuthManagerTests(unittest.TestCase):
@@ -140,6 +140,16 @@ class AuthManagerTests(unittest.TestCase):
         self.assertEqual(header[2:6], ["ФИО", "Группа", "Пол", "Возраст"])
         self.assertEqual(len(table_rows), 2)
 
+    def test_text_answers_in_table(self):
+        result = MethodResult("m15", "Тест", Status.OK, scores=[ScaleScore("Шкала", 1)], answered=2, total=2,
+                              text_answers=[TextAnswer("m15_q02", "Задание 1. Условие\nб) Что сделать?", "Проверить; на свету"),
+                                            TextAnswer("m15_q05", "Обоснуй свой выбор.", "Так логично")])
+        self.auth.save_user_result("ivan", collect([result], "ivan"), Profile("Иванов Иван", "ПИ-21", "Мужской", 17))
+        header, rows = self.auth.read_results_table()
+        self.assertEqual(header[-1], "Письменные ответы")
+        self.assertEqual(rows[0][-1], "Задание 1. б) Что сделать?\nОтвет: Проверить; на свету\n\n"
+                                       "Обоснуй свой выбор.\nОтвет: Так логично")
+
     def test_old_table_gets_new_columns(self):
         # Таблица прежнего формата (без пола и возраста): старые строки сохраняются
         self.auth.results_dir.mkdir(parents=True)
@@ -153,7 +163,7 @@ class AuthManagerTests(unittest.TestCase):
         header, rows = self.auth.read_results_table()
         self.assertEqual(tuple(header), CSV_HEADER)
         self.assertEqual(rows[0], ["2026-12-01 10:00:00", "petr", "Петров Пётр", "ПИ-22", "", "",
-                                   "m03", "Критическое мышление", "готово", "Шкала: 3"])
+                                   "m03", "Критическое мышление", "готово", "Шкала: 3", ""])
         self.assertEqual(rows[1][1:6], ["ivan", "Иванов Иван", "ПИ-21", "Мужской", "17"])
 
     def test_read_results_table_without_file(self):

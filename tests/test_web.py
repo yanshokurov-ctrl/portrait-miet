@@ -19,6 +19,7 @@ from pathlib import Path
 from portrait.core.auth import AuthManager
 from portrait.web.app import PortraitWebHandler
 
+REAL_METHODS = Path(__file__).resolve().parent.parent / "portrait" / "methods" / "data"
 FIXTURES = Path(__file__).parent / "fixtures" / "methods"
 
 
@@ -243,6 +244,43 @@ class WebTests(unittest.TestCase):
 
     def answer(self, browser, value):
         self.assertEqual(browser.post("/answer", {"action": "next", "answer": value}), (303, "/survey"))
+
+    def test_written_answers_of_method_15(self):
+        # Настоящие методики: в 15-й ответы набираются с клавиатуры — они должны
+        # быть видны в результатах пользователя и в таблице для Excel
+        self.server.RequestHandlerClass.methods_folder = REAL_METHODS
+        browser = self.user_ready()
+        self.assertEqual(browser.post("/start_survey", {"method_id": ["m14", "m15"]}), (303, "/survey"))
+        written = 0
+        for _ in range(60):
+            _, page = browser.get("/survey")
+            if "Все методики пройдены" in page:
+                break
+            if 'value="start"' in page:
+                browser.post("/answer", {"action": "start"})
+            elif "<textarea" in page:
+                written += 1
+                # Браузер присылает перевод строки как \r\n
+                self.answer(browser, f"Обоснование {written}\r\nвторая строка <b>")
+            else:
+                self.answer(browser, "1")
+        self.assertEqual(written, 15)
+        browser.post("/answer", {"action": "finish"})
+
+        _, page = browser.get("/survey")
+        self.assertIn("Письменные ответы", page)
+        self.assertEqual(page.count('<div class="ta-a">'), 15)
+        self.assertIn("Обоснование 1\nвторая строка &lt;b&gt;", page)  # текст экранирован
+        self.assertIn("Задание 1. б) Что нужно сделать, чтобы этот вывод стал обоснованным?", page)
+
+        admin, _ = self.login("admin", "admin", "admin")
+        header, rows = self.auth.read_results_table()
+        m15_row = next(row for row in rows if row[6] == "m15")
+        self.assertTrue(m15_row[-1].startswith("Задание 1. б) Что нужно сделать, чтобы этот вывод стал обоснованным?\n"
+                                               "Ответ: Обоснование 1\nвторая строка <b>\n\n"))
+        self.assertEqual(m15_row[-1].count("Ответ: "), 15)
+        _, page = admin.get("/admin")
+        self.assertIn("Ответ: Обоснование 15", page)
 
     def test_full_survey_with_back(self):
         browser = self.user_ready()

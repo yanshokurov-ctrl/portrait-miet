@@ -23,7 +23,7 @@ DEFAULT_ADMIN_PASSWORD = "admin"
 
 # Столбцы общей таблицы ответов для Excel
 CSV_HEADER = ("Дата и время", "Логин пользователя", "ФИО", "Группа", "Пол", "Возраст", "ID методики",
-              "Название методики", "Статус", "Баллы по шкалам")
+              "Название методики", "Статус", "Баллы по шкалам", "Письменные ответы")
 
 # Анкета пользователя: варианты пола и допустимый возраст
 GENDERS = ("Мужской", "Женский")
@@ -270,11 +270,15 @@ class AuthManager:
                 writer.writerow(CSV_HEADER)
             for result in passed:
                 scores_text = ", ".join(f"{score.scale}: {score.raw}" for score in result.scores)
+                # Письменные ответы — в одной ячейке: вопрос, на следующей строке «Ответ: …»,
+                # между ответами пустая строка (в Excel перенос строки внутри ячейки сохраняется)
+                text_answers = "\n\n".join(f"{item.label}\nОтвет: {item.answer}" for item in result.text_answers)
                 writer.writerow([timestamp, user_login, *person, result.method_id,
-                                 result.method_name, STATUS_TITLES[result.status], scores_text or "без шкал"])
+                                 result.method_name, STATUS_TITLES[result.status], scores_text or "без шкал",
+                                 text_answers])
 
     def upgrade_results_table(self) -> None:
-        """Переводит таблицу старого формата (без столбцов «Пол», «Возраст» и т. п.) на новые столбцы.
+        """Переводит таблицу старого формата (без столбцов «Пол», «Возраст», «Письменные ответы») на новые.
 
         Старые строки сохраняются, значения раскладываются по названиям столбцов,
         для новых столбцов — пустые ячейки.

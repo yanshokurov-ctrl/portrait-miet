@@ -339,7 +339,8 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             elif survey.is_finished():
                 pass  # «дальше» на экране завершения — просто показываем его снова
             else:
-                text = form.get("answer", [""])[0].strip()
+                # Браузер присылает переводы строк из многострочного поля как \r\n — приводим к \n
+                text = form.get("answer", [""])[0].replace("\r\n", "\n").strip()[:pages.MAX_TEXT_ANSWER]
                 if not text:
                     raise InvalidAnswerError("Выберите или введите ответ")
                 survey.answer(parse_answer(survey.current_question(), text))

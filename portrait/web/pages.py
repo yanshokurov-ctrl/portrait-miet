@@ -202,8 +202,15 @@ def intro_page(number: int, total: int, instruction: str, can_go_back: bool, don
     return layout(f"Методика {number} из {total}", body, logged_in=True)
 
 
+# Сколько символов можно ввести в письменном ответе
+MAX_TEXT_ANSWER = 2000
+
+
 def _answer_inputs(question: Question, previous: Answer | None) -> str:
-    """Поле ответа: варианты-«таблетки» или строка для числа/текста. Прежний ответ подставлен."""
+    """Поле ответа: варианты-«таблетки», строка для числа или многострочное поле для текста.
+
+    Прежний ответ подставлен.
+    """
     old = None if previous is None or previous.skipped else previous.value
     if question.options:
         return "\n".join(
@@ -216,8 +223,9 @@ def _answer_inputs(question: Question, previous: Answer | None) -> str:
     if question.type == QuestionType.NUMBER:
         return (f'<input class="answer-input" name="answer" inputmode="decimal" placeholder="Введите число" '
                 f'value="{value}" required autofocus aria-label="Ответ">')
-    return (f'<input class="answer-input" name="answer" placeholder="Введите ответ" value="{value}" '
-            f'required autofocus aria-label="Ответ">')
+    # Письменный ответ — многострочное поле: в методике 15 нужно обосновать ответ своими словами
+    return (f'<textarea class="answer-input answer-text" name="answer" rows="5" maxlength="{MAX_TEXT_ANSWER}" '
+            f'placeholder="Введите ответ" required autofocus aria-label="Ответ">{value}</textarea>')
 
 
 def question_page(question: Question, previous: Answer | None, method_number: int, method_total: int,
@@ -279,6 +287,10 @@ def _result_card(result: MethodResult) -> str:
     extra = ""
     if result.interpretation:
         extra += f"<p>{esc(result.interpretation)}</p>"
+    if result.text_answers:
+        items = "".join(f'<li><div class="ta-q">{esc(item.label)}</div><div class="ta-a">{esc(item.answer)}</div></li>'
+                        for item in result.text_answers)
+        extra += f'<h4>Письменные ответы</h4><ol class="text-answers">{items}</ol>'
     if result.status == Status.PARTIAL:
         extra += "<p>Часть вопросов пропущена — результат приблизительный.</p>"
     if result.status in (Status.ERROR, Status.NO_DATA):

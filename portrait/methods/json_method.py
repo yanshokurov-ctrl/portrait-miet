@@ -22,7 +22,7 @@ id вопроса (m02_q01), method_id и order в файле не пишутс�
 """
 
 from portrait.core.contracts import MIN_ANSWERED_SHARE, MethodBlock, METHODS, result_status
-from portrait.core.models import MethodAnswers, MethodResult, Option, Question, ScaleScore, Status
+from portrait.core.models import MethodAnswers, MethodResult, Option, Question, ScaleScore, Status, TextAnswer
 from portrait.methods.scoring import compute_scores, interpret, points_word, validate_scoring
 
 __all__ = ["JsonMethod", "points_word"]
@@ -113,4 +113,13 @@ class JsonMethod(MethodBlock):
             interpretation=interpretation,
             answered=len(values),
             total=total,
+            text_answers=self._text_answers(values),
         )
+
+    def _text_answers(self, values: dict[int, object]) -> list[TextAnswer]:
+        """Письменные ответы (вопросы типа text): их проверяет эксперт, поэтому сохраняем сам текст."""
+        return [
+            TextAnswer(question.id, question.text, str(values[question.order]).strip())
+            for question in self.questions
+            if question.type == "text" and str(values.get(question.order, "")).strip()
+        ]
