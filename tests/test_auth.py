@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from portrait.core.auth import AuthError, AuthManager, validate_password
+from portrait.core.auth import CSV_HEADER, AuthError, AuthManager, Profile, validate_password, validate_profile
 from portrait.core.collector import collect
-from portrait.core.models import MethodResult, ScaleScore, Status
+from portrait.core.models import MethodResult, ScaleScore, Status, AnswerRecord
 
 
 class AuthManagerTests(unittest.TestCase):
@@ -122,26 +122,85 @@ class AuthManagerTests(unittest.TestCase):
         result = MethodResult("m01", "Оценка особенностей личности", Status.OK,
                               scores=[ScaleScore("Шкала", 5)], answered=3, total=3)
         portrait = collect([result], "ivan")
-        json_path = self.auth.save_user_result("ivan", portrait, "Иванов Иван", "ПИ-21")
+        profile = Profile("Иванов Иван", "ПИ-21", "Мужской", 17)
+        json_path = self.auth.save_user_result("ivan", portrait, profile)
         data = json.loads(json_path.read_text(encoding="utf-8"))
         self.assertEqual(data["respondent_id"], "ivan")
-        self.assertEqual(data["user"], {"login": "ivan", "full_name": "Иванов Иван", "group": "ПИ-21"})
+        self.assertEqual(data["user"], {"login": "ivan", "full_name": "Иванов Иван", "group": "ПИ-21",
+                                        "gender": "Мужской", "age": 17})
 
-        self.auth.save_user_result("ivan", portrait)
+        self.auth.save_user_result("ivan", portrait, profile)
         rows = self.auth.excel_path.read_text(encoding="utf-8-sig").splitlines()
         # Заголовок один, по строке на каждую пройденную методику (методики без данных не пишутся)
         self.assertEqual(len(rows), 3)
         self.assertTrue(rows[0].startswith("Дата и время;Логин пользователя"))
-        self.assertIn(";ivan;Иванов Иван;ПИ-21;m01;", rows[1])
+        self.assertIn(";ivan;Иванов Иван;ПИ-21;Мужской;17;m01;", rows[1])
 
         header, table_rows = self.auth.read_results_table()
-        self.assertEqual(header[2:4], ["ФИО", "Группа"])
+        self.assertEqual(header[2:6], ["ФИО", "Группа", "Пол", "Возраст"])
         self.assertEqual(len(table_rows), 2)
+
+    def test_text_answers_in_table(self):
+        result = MethodResult("m15", "Тест", Status.OK, scores=[ScaleScore("Шкала", 1)], answered=2, total=2,
+                              answers=[AnswerRecord("m15_q01", 1, "Задание 1. Условие\nа) Можно ли?", "Нет"),
+                                       AnswerRecord("m15_q02", 2, "Задание 1. Условие\nб) Что сделать?",
+                                                    "Проверить; на свету", written=True),
+                                       AnswerRecord("m15_q05", 5, "Обоснуй свой выбор.", "Так логично", written=True)])
+        self.auth.save_user_result("ivan", collect([result], "ivan"), Profile("Иванов Иван", "ПИ-21", "Мужской", 17))
+        header, rows = self.auth.read_results_table()
+        self.assertEqual(header[-1], "Письменные ответы")
+        self.assertEqual(rows[0][-1], "Задание 1. б) Что сделать?\nОтвет: Проверить; на свету\n\n"
+                                       "Обоснуй свой выбор.\nОтвет: Так логично")
+
+    def test_old_table_gets_new_columns(self):
+        # Таблица прежнего формата (без пола и возраста): старые строки сохраняются
+        self.auth.results_dir.mkdir(parents=True)
+        self.auth.excel_path.write_text(
+            "Дата и время;Логин пользователя;ФИО;Группа;ID методики;Название методики;Статус;Баллы по шкалам\n"
+            "2026-12-01 10:00:00;petr;Петров Пётр;ПИ-22;m03;Критическое мышление;готово;Шкала: 3\n",
+            encoding="utf-8-sig")
+        result = MethodResult("m01", "Оценка особенностей личности", Status.OK,
+                              scores=[ScaleScore("Шкала", 5)], answered=3, total=3)
+        self.auth.save_user_result("ivan", collect([result], "ivan"), Profile("Иванов Иван", "ПИ-21", "Мужской", 17))
+        header, rows = self.auth.read_results_table()
+        self.assertEqual(tuple(header), CSV_HEADER)
+        self.assertEqual(rows[0], ["2026-12-01 10:00:00", "petr", "Петров Пётр", "ПИ-22", "", "",
+                                   "m03", "Критическое мышление", "готово", "Шкала: 3", ""])
+        self.assertEqual(rows[1][1:6], ["ivan", "Иванов Иван", "ПИ-21", "Мужской", "17"])
 
     def test_read_results_table_without_file(self):
         header, rows = self.auth.read_results_table()
         self.assertEqual(rows, [])
         self.assertIn("ФИО", header)
+
+
+class ValidateProfileTests(unittest.TestCase):
+
+    def test_valid(self):
+        profile = validate_profile("  Иванов   Иван ", " ПИ-21 ", "Женский", " 17 ")
+        self.assertEqual(profile, Profile("Иванов Иван", "ПИ-21", "Женский", 17))
+        for alias, gender in (("м", "Мужской"), ("1", "Мужской"), ("Ж", "Женский"), ("2", "Женский")):
+            self.assertEqual(validate_profile("А", "Б", alias, 18).gender, gender)
+        self.assertEqual(validate_profile("А", "Б", "м", "10").age, 10)
+        self.assertEqual(validate_profile("А", "Б", "м", "99").age, 99)
+
+    def test_invalid(self):
+        cases = [
+            (("", "ПИ-21", "м", "17"), "Укажите ФИО"),
+            (("А" * 121, "ПИ-21", "м", "17"), "ФИО должно быть"),
+            (("Иванов", " ", "м", "17"), "Укажите группу"),
+            (("Иванов", "Г" * 41, "м", "17"), "Название группы"),
+            (("Иванов", "ПИ-21", "", "17"), "Укажите пол"),
+            (("Иванов", "ПИ-21", "другое", "17"), "Укажите пол"),
+            (("Иванов", "ПИ-21", "м", ""), "Возраст"),
+            (("Иванов", "ПИ-21", "м", "9"), "Возраст"),
+            (("Иванов", "ПИ-21", "м", "100"), "Возраст"),
+            (("Иванов", "ПИ-21", "м", "17.5"), "Возраст"),
+            (("Иванов", "ПИ-21", "м", "-17"), "Возраст"),
+        ]
+        for args, message in cases:
+            with self.subTest(args=args), self.assertRaisesRegex(AuthError, message):
+                validate_profile(*args)
 
 
 if __name__ == "__main__":

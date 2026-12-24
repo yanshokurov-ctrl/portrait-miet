@@ -27,7 +27,7 @@ from collections.abc import Collection
 
 from portrait.core.contracts import METHODS
 from portrait.core.errors import InvalidResultError
-from portrait.core.models import MethodResult, Portrait, ScaleScore, Status
+from portrait.core.models import MethodResult, Portrait, ScaleScore, Status, AnswerRecord
 
 # Как статусы называются в отчёте для пользователя
 STATUS_TITLES = {
@@ -126,6 +126,9 @@ def validate_result(result: object) -> None:
         problems.append("interpretation должно быть строкой")
     if not isinstance(result.errors, list) or not all(isinstance(error, str) for error in result.errors):
         problems.append("errors должен быть списком строк")
+    if not isinstance(result.answers, list) or not all(
+            isinstance(item, AnswerRecord) and isinstance(item.answer, str) for item in result.answers):
+        problems.append("answers должен быть списком AnswerRecord")
 
     counts_ok = True
     for field_name in ("answered", "total"):
@@ -199,6 +202,11 @@ def to_text(portrait: Portrait, method_ids: Collection[str] | None = None) -> st
             lines.append(f"   {score.scale}: {format_number(score.raw)}{level}")
         if result.interpretation:
             lines.append(f"   {result.interpretation}")
+        if result.text_answers:
+            lines.append("   Письменные ответы:")
+            for item in result.text_answers:
+                lines.append(f"   — {item.label}")
+                lines += [f"     {line}" for line in item.answer.splitlines() or [""]]
         if result.status == Status.PARTIAL:
             lines.append("   Часть вопросов пропущена — результат приблизительный.")
         if result.status == Status.ERROR:

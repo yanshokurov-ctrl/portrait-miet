@@ -233,6 +233,15 @@ button.pill:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .segmented input:checked + label { background: var(--pill-bg); color: var(--pill-text); box-shadow: var(--pill-shadow); }
 .segmented input:focus-visible + label { outline: 3px solid rgba(150, 175, 255, 0.85); }
 
+/* анкета: пол и возраст в одну строку */
+.profile-row { display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap; width: 100%; }
+.profile-row .segmented label { font-size: clamp(13px, 1vw, 17px); padding: 12px 20px; }
+.pill.w-age { width: min(200px, 100%); }
+/* у поля возраста убираем стрелки браузера — число вводится с клавиатуры */
+.pill[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.pill[type="number"]::-webkit-outer-spin-button,
+.pill[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
 /* ---------- опрос ---------- */
 
 .progress {
@@ -305,6 +314,17 @@ button.pill:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
   outline: none;
 }
 .answer-input:focus { border-color: #6f8dff; }
+.answer-text {
+  width: min(720px, 100%);
+  min-height: 150px;
+  resize: vertical;
+  text-align: left;
+  font-family: inherit;
+  font-weight: 500;
+  font-size: clamp(15px, 1.1vw, 19px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
 
 .instruction {
   width: 100%;
@@ -346,6 +366,12 @@ details.results[open] > summary { margin-bottom: 26px; }
 .scores { width: 100%; border-collapse: collapse; font-size: 15px; }
 .scores td { padding: 7px 4px; border-top: 1px solid var(--chip-border); }
 .scores td.num { text-align: right; font-weight: 700; white-space: nowrap; }
+/* письменные ответы (например, методика 15) */
+.result h4 { font-family: var(--font-display); font-size: clamp(13px, 1vw, 16px); margin: 14px 0 6px; }
+.text-answers { margin: 0; padding-left: 22px; font-size: 15px; }
+.text-answers li { padding: 7px 0; border-top: 1px solid var(--chip-border); }
+.text-answers .ta-q { color: var(--pill-muted); font-size: 13px; margin-bottom: 3px; }
+.text-answers .ta-a { white-space: pre-wrap; overflow-wrap: anywhere; }
 .scores td.lvl { text-align: right; color: var(--pill-muted); white-space: nowrap; padding-left: 14px; }
 .result p { margin: 12px 0 0; line-height: 1.5; font-size: 15px; }
 
@@ -413,6 +439,9 @@ details.results[open] > summary { margin-bottom: 26px; }
 
 .table-wrap { width: 100%; overflow: auto; max-height: 460px; border-radius: 22px; background: var(--pill-bg); box-shadow: var(--pill-shadow); }
 .table { width: 100%; border-collapse: collapse; font-size: 14px; color: var(--pill-text); }
+.table td { white-space: pre-line; }
+/* последний столбец — письменные ответы: шире остальных, чтобы текст читался */
+.table td:last-child, .table th:last-child { min-width: 380px; }
 .table th, .table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--chip-border); vertical-align: top; }
 .table th { position: sticky; top: 0; background: var(--pill-bg); font-family: var(--font-display); font-size: 12px; }
 

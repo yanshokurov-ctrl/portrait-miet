@@ -22,7 +22,7 @@ id вопроса (m02_q01), method_id и order в файле не пишутс�
 """
 
 from portrait.core.contracts import MIN_ANSWERED_SHARE, MethodBlock, METHODS, result_status
-from portrait.core.models import MethodAnswers, MethodResult, Option, Question, ScaleScore, Status
+from portrait.core.models import MethodAnswers, MethodResult, Option, Question, ScaleScore, Status, AnswerRecord
 from portrait.methods.scoring import compute_scores, interpret, points_word, validate_scoring
 
 __all__ = ["JsonMethod", "points_word"]
@@ -113,4 +113,27 @@ class JsonMethod(MethodBlock):
             interpretation=interpretation,
             answered=len(values),
             total=total,
+            answers=self._answer_records(values),
         )
+
+    def _answer_records(self, values: dict[int, object]) -> list[AnswerRecord]:
+        """Ответы по вопросам для выгрузки: подпись выбранного варианта или свой текст.
+
+        Письменные ответы (тип text) автоматически не оцениваются — их проверяет эксперт,
+        поэтому сохраняется сам текст.
+        """
+        records = []
+        for question in self.questions:
+            if question.order not in values:
+                continue  # пропущенный вопрос — в таблице будет пустая ячейка
+            value = values[question.order]
+            labels = {option.value: option.label for option in question.options}
+            if value in labels:
+                answer = labels[value]
+            elif isinstance(value, float) and value.is_integer():
+                answer = str(int(value))
+            else:
+                answer = str(value).strip()
+            records.append(AnswerRecord(question.id, question.order, question.text, answer,
+                                        written=question.type == "text"))
+        return records

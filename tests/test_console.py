@@ -21,6 +21,7 @@ from portrait.core.models import Answer, Option, Question, QuestionType, Status
 from portrait.sources.json_source import JsonSource
 from portrait.core.auth import AuthManager
 from portrait.ui.console import parse_answer, run, run_survey, select_methods
+from tests.test_excel import read_workbook
 
 FIXTURES = Path(__file__).parent / "fixtures" / "methods"
 
@@ -28,8 +29,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "methods"
 FULL_INPUT = ["1", "2", "3", "1", "4", "3", "2", "1", "Взвешиваю за и против"]
 FINISH = "з"
 
-# Вход пользователем ivan, анкета (ФИО, группа) и выбор методик 1 и 2 (m01 и m02 — первые 6 ответов FULL_INPUT)
-USER_LOGIN = ["2", "ivan", "pass1", "Иванов Иван", "ПИ-21"]
+# Вход пользователем ivan, анкета (ФИО, группа, пол — 2 = женский, возраст) и выбор методик 1 и 2 (m01 и m02 — первые 6 ответов FULL_INPUT)
+USER_LOGIN = ["2", "ivan", "pass1", "Иванов Иван", "ПИ-21", "2", "17"]
 USER_INPUT = USER_LOGIN + ["1 2"] + FULL_INPUT[:6] + [FINISH]
 
 
@@ -240,7 +241,24 @@ class RunTests(unittest.TestCase):
         # Ответы попали в таблицу для Excel: заголовок и по строке на методику
         rows = self.auth.excel_path.read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(len(rows), 3)
-        self.assertTrue(all(";ivan;Иванов Иван;ПИ-21;" in row for row in rows[1:]))
+        self.assertTrue(all(";ivan;Иванов Иван;ПИ-21;Женский;17;" in row for row in rows[1:]))
+
+    def test_admin_builds_xlsx(self):
+        code, console = self.run_console(["1", "admin", "admin", "3", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn("Ответов пока нет", console.text)
+        self.assertFalse(self.auth.xlsx_path.exists())
+
+        self.run_console(USER_INPUT + ["н"])
+        code, console = self.run_console(["1", "admin", "admin", "3", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn(f"Файл для Excel (лист на методику, строка на прохождение): {self.auth.xlsx_path.resolve()}",
+                      console.text)
+        book = read_workbook(self.auth.xlsx_path.read_bytes())
+        self.assertEqual([name[:3] for name in book], ["m01", "m02"])
+        header, row = book[next(iter(book))]
+        self.assertEqual(row[1:6], ["ivan", "Иванов Иван", "ПИ-21", "Женский", 17])
+        self.assertEqual(len(header), len(row))
 
     def test_results_shown_only_on_request(self):
         code, console = self.run_console(USER_INPUT + ["н"])
@@ -254,10 +272,21 @@ class RunTests(unittest.TestCase):
         self.assertFalse(self.out.exists())
         self.assertFalse(self.auth.excel_path.exists())
 
-    def test_empty_profile_asks_again(self):
-        code, console = self.run_console(USER_LOGIN[:3] + ["", "Иванов Иван", " ", "ПИ-21"] + USER_INPUT[5:])
+    def test_wrong_profile_asks_again(self):
+        code, console = self.run_console(
+            USER_LOGIN[:3]
+            + ["", "Иванов Иван", " ", "ПИ-21"]   # пустые ФИО и группа
+            + ["3", "ж"]                          # неверный пол, затем «ж»
+            + ["", "abc", "9", "100", "17"]       # возраст: пусто, буквы, слишком мал и велик
+            + USER_INPUT[7:]
+        )
         self.assertEqual(code, 0)
-        self.assertEqual(console.text.count("! Поле нужно заполнить."), 2)
+        self.assertIn("! Укажите ФИО.", console.text)
+        self.assertIn("! Укажите группу.", console.text)
+        self.assertIn("! Укажите пол: мужской или женский.", console.text)
+        self.assertEqual(console.text.count("! Возраст — целое число от 10 до 99."), 4)
+        rows = self.auth.excel_path.read_text(encoding="utf-8-sig").splitlines()
+        self.assertTrue(all(";Иванов Иван;ПИ-21;Женский;17;" in row for row in rows[1:]))
 
     def test_interrupted_on_method_selection(self):
         code, console = self.run_console(USER_LOGIN)

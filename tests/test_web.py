@@ -18,7 +18,9 @@ from pathlib import Path
 
 from portrait.core.auth import AuthManager
 from portrait.web.app import PortraitWebHandler
+from tests.test_excel import read_workbook
 
+REAL_METHODS = Path(__file__).resolve().parent.parent / "portrait" / "methods" / "data"
 FIXTURES = Path(__file__).parent / "fixtures" / "methods"
 
 
@@ -40,6 +42,11 @@ class Browser:
 
     def get(self, path):
         return self._open(path, None)
+
+    def get_file(self, path):
+        """Скачивает файл: (код, заголовки, байты)."""
+        with self.opener.open(self.base + path, None, timeout=5) as response:
+            return response.status, response.headers, response.read()
 
     def post(self, path, form):
         return self._open(path, urllib.parse.urlencode(form, doseq=True).encode())
@@ -84,7 +91,8 @@ class WebTests(unittest.TestCase):
         """Пользователь вошёл и заполнил анкету."""
         browser, location = self.login("user", "ivan", "pass1")
         self.assertEqual(location, "/profile")
-        self.assertEqual(browser.post("/profile", {"full_name": "Иванов  Иван", "group": "ПИ-21"}),
+        self.assertEqual(browser.post("/profile", {"full_name": "Иванов  Иван", "group": "ПИ-21",
+                                                   "gender": "Женский", "age": "17"}),
                          (303, "/select"))
         return browser
 
@@ -144,6 +152,9 @@ class WebTests(unittest.TestCase):
         code, csv_text = admin.get("/export_csv")
         self.assertEqual(code, 200)
         self.assertIn("Пока нет данных", csv_text)
+        code, headers, content = admin.get_file("/export_xlsx")
+        self.assertEqual(code, 200)
+        self.assertEqual(list(read_workbook(content)), ["Нет данных"])
 
     def test_admin_deletes_user(self):
         user = self.user_ready()  # ivan сейчас на сайте
@@ -195,8 +206,9 @@ class WebTests(unittest.TestCase):
         browser = self.user_ready()
         _, page = browser.get("/admin")
         self.assertIn("Сессия не найдена", page)
-        _, page = browser.get("/export_csv")
-        self.assertIn("Сессия не найдена", page)
+        for path in ("/export_csv", "/export_xlsx"):
+            _, page = browser.get(path)
+            self.assertIn("Сессия не найдена", page)
         _, page = browser.post("/admin_action", {"action": "create_user", "new_login": "x", "new_pass": "x"})
         self.assertIn("Сессия не найдена", page)
 
@@ -205,10 +217,28 @@ class WebTests(unittest.TestCase):
     def test_profile_required(self):
         browser, _ = self.login("user", "ivan", "pass1")
         self.assertEqual(browser.get("/select"), (303, "/profile"))
-        _, page = browser.post("/profile", {"full_name": "  ", "group": "ПИ-21"})
-        self.assertIn("Заполните ФИО и группу", page)
-        self.assertIn('placeholder="ФИО"', page)
-        self.assertIn('placeholder="Группа"', page)
+        _, page = browser.post("/profile", {"full_name": "  ", "group": "ПИ-21", "gender": "Женский", "age": "17"})
+        self.assertIn("Укажите ФИО", page)
+        for placeholder in ("ФИО", "Группа", "Возраст"):
+            self.assertIn(f'placeholder="{placeholder}"', page)
+        self.assertIn('value="Мужской"', page)
+        self.assertIn('value="Женский"', page)
+
+        # Ошибка в одном поле — остальные введённые значения сохраняются в форме
+        _, page = browser.post("/profile", {"full_name": "Иванов Иван", "group": "ПИ-21", "age": "17"})
+        self.assertIn("Укажите пол", page)
+        self.assertIn('value="Иванов Иван"', page)
+        _, page = browser.post("/profile", {"full_name": "Иванов Иван", "group": "ПИ-21",
+                                            "gender": "Мужской", "age": "7"})
+        self.assertIn("Возраст — целое число от 10 до 99", page)
+        self.assertIn('value="Мужской" checked', page)
+        self.assertEqual(browser.get("/select"), (303, "/profile"))
+
+        # Вернуться к анкете можно — поля заполнены прежними значениями
+        browser.post("/profile", {"full_name": "Иванов Иван", "group": "ПИ-21", "gender": "Мужской", "age": "18"})
+        _, page = browser.get("/profile")
+        self.assertIn('value="18"', page)
+        self.assertIn('value="Мужской" checked', page)
 
     def test_exactly_two_different_methods(self):
         browser = self.user_ready()
@@ -224,6 +254,58 @@ class WebTests(unittest.TestCase):
 
     def answer(self, browser, value):
         self.assertEqual(browser.post("/answer", {"action": "next", "answer": value}), (303, "/survey"))
+
+    def test_written_answers_of_method_15(self):
+        # Настоящие методики: в 15-й ответы набираются с клавиатуры — они должны
+        # быть видны в результатах пользователя и в таблице для Excel
+        self.server.RequestHandlerClass.methods_folder = REAL_METHODS
+        browser = self.user_ready()
+        self.assertEqual(browser.post("/start_survey", {"method_id": ["m14", "m15"]}), (303, "/survey"))
+        written = 0
+        for _ in range(60):
+            _, page = browser.get("/survey")
+            if "Все методики пройдены" in page:
+                break
+            if 'value="start"' in page:
+                browser.post("/answer", {"action": "start"})
+            elif "<textarea" in page:
+                written += 1
+                # Браузер присылает перевод строки как \r\n
+                self.answer(browser, f"Обоснование {written}\r\nвторая строка <b>")
+            else:
+                self.answer(browser, "1")
+        self.assertEqual(written, 15)
+        browser.post("/answer", {"action": "finish"})
+
+        _, page = browser.get("/survey")
+        self.assertIn("Письменные ответы", page)
+        self.assertEqual(page.count('<div class="ta-a">'), 15)
+        self.assertIn("Обоснование 1\nвторая строка &lt;b&gt;", page)  # текст экранирован
+        self.assertIn("Задание 1. б) Что нужно сделать, чтобы этот вывод стал обоснованным?", page)
+
+        admin, _ = self.login("admin", "admin", "admin")
+        header, rows = self.auth.read_results_table()
+        m15_row = next(row for row in rows if row[6] == "m15")
+        self.assertTrue(m15_row[-1].startswith("Задание 1. б) Что нужно сделать, чтобы этот вывод стал обоснованным?\n"
+                                               "Ответ: Обоснование 1\nвторая строка <b>\n\n"))
+        self.assertEqual(m15_row[-1].count("Ответ: "), 15)
+        _, page = admin.get("/admin")
+        self.assertIn("Ответ: Обоснование 15", page)
+        self.assertIn('href="/export_xlsx"', page)
+
+        # Файл Excel: лист на методику, в строке — анкета, баллы и варианты ответов
+        code, headers, content = admin.get_file("/export_xlsx")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.assertIn('attachment; filename="portrait_results_', headers["Content-Disposition"])
+        book = read_workbook(content)
+        self.assertEqual([name[:3] for name in book], ["m14", "m15"])
+        header, row = book[next(name for name in book if name.startswith("m15"))]
+        self.assertEqual(row[1:6], ["ivan", "Иванов Иван", "ПИ-21", "Женский", 17])
+        first_question = header.index(next(cell for cell in header if str(cell).startswith("1. ")))
+        self.assertEqual(len(header) - first_question, 23)
+        self.assertEqual(row[first_question], "Да")  # выбран первый вариант
+        self.assertEqual(row[first_question + 1], "Обоснование 1\nвторая строка <b>")
 
     def test_full_survey_with_back(self):
         browser = self.user_ready()
@@ -278,8 +360,8 @@ class WebTests(unittest.TestCase):
         self.assertIn("Иванов Иван", page)
         self.assertIn("ПИ-21", page)
         _, csv_text = admin.get("/export_csv")
-        self.assertIn(";ivan;Иванов Иван;ПИ-21;m01;", csv_text)
-        self.assertIn(";ivan;Иванов Иван;ПИ-21;m02;", csv_text)
+        self.assertIn(";ivan;Иванов Иван;ПИ-21;Женский;17;m01;", csv_text)
+        self.assertIn(";ivan;Иванов Иван;ПИ-21;Женский;17;m02;", csv_text)
 
         # Новое прохождение не показывает старый результат
         browser.post("/start_survey", {"method_id": ["m01", "m03"]})

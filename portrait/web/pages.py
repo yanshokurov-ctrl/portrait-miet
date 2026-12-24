@@ -14,7 +14,8 @@ import html
 from functools import cache
 from pathlib import Path
 
-from portrait.core.auth import MAX_PASSWORD_LENGTH
+from portrait.core.auth import (GENDERS, MAX_AGE, MAX_FULL_NAME_LENGTH, MAX_GROUP_LENGTH,
+                                 MAX_PASSWORD_LENGTH, MIN_AGE)
 from portrait.core.collector import STATUS_TITLES, format_number
 from portrait.core.contracts import MethodBlock
 from portrait.core.models import Answer, MethodResult, Question, QuestionType, Status
@@ -116,16 +117,28 @@ def login_page(error: str = "", role: str = "user") -> str:
     return layout("Вход", body)
 
 
-def profile_page(full_name: str = "", group: str = "", error: str = "") -> str:
-    """Анкета пользователя — ФИО и группа, как на макете."""
+def profile_page(full_name: str = "", group: str = "", gender: str = "", age: str = "",
+                 error: str = "") -> str:
+    """Анкета пользователя — ФИО и группа, как на макете, плюс пол и возраст."""
+    gender_inputs = "".join(
+        f'<input type="radio" id="gender-{number}" name="gender" value="{esc(name)}"'
+        f'{" checked" if name == gender else ""} required>'
+        f'<label for="gender-{number}">{esc(name)}</label>'
+        for number, name in enumerate(GENDERS, start=1)
+    )
     body = f"""
     <form class="card" method="post" action="/profile">
       {messages(error=error)}
       <input class="pill w-xl" name="full_name" placeholder="ФИО" aria-label="ФИО" value="{esc(full_name)}"
-             maxlength="120" required autocomplete="name">
+             maxlength="{MAX_FULL_NAME_LENGTH}" required autocomplete="name">
       <input class="pill w-l" name="group" placeholder="Группа" aria-label="Группа" value="{esc(group)}"
-             maxlength="40" required>
-      <button class="pill w-m" type="submit" style="margin-top: 80px">Продолжить</button>
+             maxlength="{MAX_GROUP_LENGTH}" required>
+      <div class="profile-row">
+        <div class="segmented" role="radiogroup" aria-label="Пол">{gender_inputs}</div>
+        <input class="pill w-age" name="age" type="number" inputmode="numeric" min="{MIN_AGE}" max="{MAX_AGE}"
+               step="1" placeholder="Возраст" aria-label="Возраст" value="{esc(age)}" required>
+      </div>
+      <button class="pill w-m" type="submit" style="margin-top: 40px">Продолжить</button>
     </form>"""
     return layout("Анкета", body, logged_in=True)
 
@@ -189,8 +202,15 @@ def intro_page(number: int, total: int, instruction: str, can_go_back: bool, don
     return layout(f"Методика {number} из {total}", body, logged_in=True)
 
 
+# Сколько символов можно ввести в письменном ответе
+MAX_TEXT_ANSWER = 2000
+
+
 def _answer_inputs(question: Question, previous: Answer | None) -> str:
-    """Поле ответа: варианты-«таблетки» или строка для числа/текста. Прежний ответ подставлен."""
+    """Поле ответа: варианты-«таблетки», строка для числа или многострочное поле для текста.
+
+    Прежний ответ подставлен.
+    """
     old = None if previous is None or previous.skipped else previous.value
     if question.options:
         return "\n".join(
@@ -203,8 +223,9 @@ def _answer_inputs(question: Question, previous: Answer | None) -> str:
     if question.type == QuestionType.NUMBER:
         return (f'<input class="answer-input" name="answer" inputmode="decimal" placeholder="Введите число" '
                 f'value="{value}" required autofocus aria-label="Ответ">')
-    return (f'<input class="answer-input" name="answer" placeholder="Введите ответ" value="{value}" '
-            f'required autofocus aria-label="Ответ">')
+    # Письменный ответ — многострочное поле: в методике 15 нужно обосновать ответ своими словами
+    return (f'<textarea class="answer-input answer-text" name="answer" rows="5" maxlength="{MAX_TEXT_ANSWER}" '
+            f'placeholder="Введите ответ" required autofocus aria-label="Ответ">{value}</textarea>')
 
 
 def question_page(question: Question, previous: Answer | None, method_number: int, method_total: int,
@@ -266,6 +287,10 @@ def _result_card(result: MethodResult) -> str:
     extra = ""
     if result.interpretation:
         extra += f"<p>{esc(result.interpretation)}</p>"
+    if result.text_answers:
+        items = "".join(f'<li><div class="ta-q">{esc(item.label)}</div><div class="ta-a">{esc(item.answer)}</div></li>'
+                        for item in result.text_answers)
+        extra += f'<h4>Письменные ответы</h4><ol class="text-answers">{items}</ol>'
     if result.status == Status.PARTIAL:
         extra += "<p>Часть вопросов пропущена — результат приблизительный.</p>"
     if result.status in (Status.ERROR, Status.NO_DATA):
@@ -389,7 +414,12 @@ def admin_page(admin_login: str, users: list[tuple[str, str | None]], table: tup
       <div class="panel">
         <h2>Ответы пользователей</h2>
         {answers}
-        <a class="pill w-l small" href="/export_csv">Скачать для Excel</a>
+        <div class="row">
+          <a class="pill w-l small" href="/export_xlsx">Скачать для Excel</a>
+          <a class="pill w-m small" href="/export_csv">CSV</a>
+        </div>
+        <p class="hint">В файле Excel — лист на каждую методику и строка на каждое прохождение:
+          анкета, баллы по шкалам и выбранные варианты ответов. CSV — прежняя таблица, строка на методику.</p>
       </div>
     </div>"""
     return layout("Панель администратора", body, logged_in=True)

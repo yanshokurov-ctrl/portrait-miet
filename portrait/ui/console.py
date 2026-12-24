@@ -8,7 +8,8 @@
 - администратор входит под личным паролем (не более 12 символов, можно сменить),
   создаёт пользователей (придумывает логин и пароль), удаляет их и получает таблицу
   ответов пользователей для Excel;
-- пользователь входит под логином, который создал администратор, выбирает
+- пользователь входит под логином, который создал администратор, заполняет анкету
+  (ФИО, группа, пол, возраст), выбирает
   ровно 2 методики из всех, проходит их и по желанию смотрит свои результаты.
 
 Правила прохождения:
@@ -27,7 +28,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from portrait.core.auth import MAX_PASSWORD_LENGTH, AuthError, AuthManager, UserAccount
+from portrait.core.auth import (GENDERS, MAX_AGE, MAX_PASSWORD_LENGTH, MIN_AGE, AuthError, AuthManager,
+                                 Profile, UserAccount, validate_profile)
 from portrait.core.collector import collect, to_text
 from portrait.core.engine import SurveySession
 from portrait.core.errors import InvalidAnswerError, SessionError, SourceError
@@ -234,9 +236,12 @@ def login(auth: AuthManager, role: str, input_fn: InputFn, print_fn: PrintFn) ->
 
 
 def run_admin_menu(admin: UserAccount, auth: AuthManager,
-                   input_fn: InputFn, print_fn: PrintFn) -> int:
+                   input_fn: InputFn, print_fn: PrintFn, all_methods: list[MethodBlock] | None = None) -> int:
     """Меню администратора: создание и удаление пользователей, просмотр их паролей,
-    смена своего пароля, таблица ответов для Excel."""
+    смена своего пароля, файл ответов для Excel.
+
+    all_methods — загруженные методики: по ним в файле Excel подписываются все вопросы.
+    """
     if auth.has_default_password(admin.login):
         print_fn("! У администратора стандартный пароль. Смените его (пункт 2).")
 
@@ -246,7 +251,7 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
         print_fn(f"ПАНЕЛЬ АДМИНИСТРАТОРА ({admin.login})")
         print_fn("  1 — Создать нового пользователя (логин и пароль)")
         print_fn(f"  2 — Изменить пароль администратора (не более {MAX_PASSWORD_LENGTH} символов)")
-        print_fn("  3 — Список пользователей и файл ответов для Excel")
+        print_fn("  3 — Список пользователей и файл ответов для Excel (.xlsx)")
         print_fn("  4 — Удалить пользователя")
         print_fn("  5 — Показать пароль пользователя")
         print_fn("  0 — Выйти из программы")
@@ -266,11 +271,15 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
             elif choice == "3":
                 users = auth.list_users()
                 print_fn(f"Созданные пользователи ({len(users)}): {', '.join(users) if users else 'пока нет'}")
-                excel_file = auth.excel_path
-                if excel_file.exists():
-                    print_fn(f"Таблица ответов для Excel: {excel_file.resolve()}")
-                else:
-                    print_fn("Ответов пока нет: таблица для Excel появится после первого прохождения.")
+                if not auth.load_saved_results():
+                    print_fn("Ответов пока нет: файл для Excel появится после первого прохождения.")
+                    continue
+                # Файл Excel собирается заново, чтобы в нём были все прохождения на этот момент
+                auth.results_dir.mkdir(parents=True, exist_ok=True)
+                auth.xlsx_path.write_bytes(auth.build_xlsx(all_methods or []))
+                print_fn(f"Файл для Excel (лист на методику, строка на прохождение): {auth.xlsx_path.resolve()}")
+                if auth.excel_path.exists():
+                    print_fn(f"Общая таблица CSV (строка на методику): {auth.excel_path.resolve()}")
             elif choice == "4":
                 users = auth.list_users()
                 if not users:
@@ -300,6 +309,8 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
                 print_fn("! Неизвестная команда. Введите 1, 2, 3, 4, 5 или 0.")
         except AuthError as error:
             print_fn(f"! Ошибка: {error}")
+        except OSError as error:
+            print_fn(f"! Не удалось записать файл: {error}")
         except (EOFError, KeyboardInterrupt):
             print_fn("")
             return 0
@@ -339,19 +350,30 @@ def select_methods(all_methods: list[MethodBlock], input_fn: InputFn, print_fn: 
         return [all_methods[number - 1] for number in sorted(numbers)]
 
 
-def ask_profile(input_fn: InputFn, print_fn: PrintFn) -> tuple[str, str]:
-    """Анкета пользователя: ФИО и группа (обе обязательны). Они попадают в таблицу для Excel.
+def ask_profile(input_fn: InputFn, print_fn: PrintFn) -> Profile:
+    """Анкета пользователя: ФИО, группа, пол, возраст (все обязательны). Они попадают в таблицу для Excel.
 
+    Каждое поле проверяется сразу; при ошибке тот же вопрос задаётся снова.
     Если ввод закрыт (Ctrl+C, конец ввода) — EOFError уходит вызывающему.
     """
-    def ask(prompt: str) -> str:
-        while True:
-            value = " ".join(input_fn(prompt).split())
-            if value:
-                return value
-            print_fn("! Поле нужно заполнить.")
+    # Заготовка с допустимыми значениями: проверяем по одному полю, подставляя остальные
+    sample = {"full_name": "-", "group": "-", "gender": GENDERS[0], "age": MIN_AGE}
 
-    return ask("ФИО: "), ask("Группа: ")
+    def ask(field: str, prompt: str) -> str:
+        while True:
+            value = input_fn(prompt)
+            try:
+                checked = validate_profile(**{**sample, field: value})
+            except AuthError as error:
+                print_fn(f"! {error}")
+                continue
+            return getattr(checked, field)
+
+    full_name = ask("full_name", "ФИО: ")
+    group = ask("group", "Группа: ")
+    gender = ask("gender", "Пол (1 — мужской, 2 — женский): ")
+    age = ask("age", f"Возраст (от {MIN_AGE} до {MAX_AGE}): ")
+    return Profile(full_name, group, gender, age)
 
 
 def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBlock],
@@ -359,7 +381,7 @@ def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBl
              input_fn: InputFn, print_fn: PrintFn) -> int:
     """Сценарий пользователя: анкета → выбор 2 методик → опрос → сохранение → результаты по желанию."""
     try:
-        full_name, group = ask_profile(input_fn, print_fn)
+        profile = ask_profile(input_fn, print_fn)
         selected = select_methods(all_methods, input_fn, print_fn)
     except (EOFError, KeyboardInterrupt):
         print_fn("")
@@ -384,7 +406,7 @@ def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBl
     selected_ids = [method.id for method in selected]
 
     try:
-        auth.save_user_result(account.login, portrait, full_name, group)
+        auth.save_user_result(account.login, portrait, profile)
         Path(out_path).write_text(portrait.to_json() + "\n", encoding="utf-8")
     except OSError as error:
         print_fn("")
@@ -445,5 +467,5 @@ def run(methods_folder: str | Path | None = None, out_path: str | Path = "portra
         return 1
 
     if account.role == "admin":
-        return run_admin_menu(account, auth, input_fn, print_fn)
+        return run_admin_menu(account, auth, input_fn, print_fn, all_methods)
     return run_user(account, auth, all_methods, out_path, respondent_id, input_fn, print_fn)
