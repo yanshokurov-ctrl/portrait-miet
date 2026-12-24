@@ -22,8 +22,58 @@ DEFAULT_ADMIN_LOGIN = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin"
 
 # Столбцы общей таблицы ответов для Excel
-CSV_HEADER = ("Дата и время", "Логин пользователя", "ФИО", "Группа", "ID методики",
+CSV_HEADER = ("Дата и время", "Логин пользователя", "ФИО", "Группа", "Пол", "Возраст", "ID методики",
               "Название методики", "Статус", "Баллы по шкалам")
+
+# Анкета пользователя: варианты пола и допустимый возраст
+GENDERS = ("Мужской", "Женский")
+MIN_AGE = 10
+MAX_AGE = 99
+MAX_FULL_NAME_LENGTH = 120
+MAX_GROUP_LENGTH = 40
+
+
+@dataclass(frozen=True)
+class Profile:
+    """Анкета пользователя перед опросом: ФИО, группа, пол, возраст."""
+
+    full_name: str
+    group: str
+    gender: str  # один из GENDERS
+    age: int
+
+    def to_dict(self) -> dict:
+        return {"full_name": self.full_name, "group": self.group, "gender": self.gender, "age": self.age}
+
+
+def validate_profile(full_name: str, group: str, gender: str, age: str | int) -> Profile:
+    """Проверяет анкету и возвращает Profile; при ошибке — AuthError с понятным текстом.
+
+    Лишние пробелы в ФИО и группе убираются. Пол — «Мужской» или «Женский»
+    (можно передать и «м» / «ж», «1» / «2»). Возраст — целое число от MIN_AGE до MAX_AGE.
+    """
+    full_name = " ".join(str(full_name).split())
+    group = " ".join(str(group).split())
+    if not full_name:
+        raise AuthError("Укажите ФИО.")
+    if len(full_name) > MAX_FULL_NAME_LENGTH:
+        raise AuthError(f"ФИО должно быть не длиннее {MAX_FULL_NAME_LENGTH} символов.")
+    if not group:
+        raise AuthError("Укажите группу.")
+    if len(group) > MAX_GROUP_LENGTH:
+        raise AuthError(f"Название группы должно быть не длиннее {MAX_GROUP_LENGTH} символов.")
+
+    gender_text = str(gender).strip().lower()
+    aliases = {"м": GENDERS[0], "1": GENDERS[0], "мужской": GENDERS[0],
+               "ж": GENDERS[1], "2": GENDERS[1], "женский": GENDERS[1]}
+    if gender_text not in aliases:
+        raise AuthError("Укажите пол: мужской или женский.")
+
+    age_text = str(age).strip()
+    if not age_text.isdigit() or not MIN_AGE <= int(age_text) <= MAX_AGE:
+        raise AuthError(f"Возраст — целое число от {MIN_AGE} до {MAX_AGE}.")
+
+    return Profile(full_name, group, aliases[gender_text], int(age_text))
 
 
 class AuthError(Exception):
@@ -188,29 +238,31 @@ class AuthManager:
         """Общая таблица ответов всех пользователей (CSV с разделителем «;», открывается в Excel)."""
         return self.results_dir / "all_results_excel.csv"
 
-    def save_user_result(self, user_login: str, portrait: Portrait,
-                         full_name: str = "", group: str = "") -> Path:
+    def save_user_result(self, user_login: str, portrait: Portrait, profile: Profile | None = None) -> Path:
         """Сохраняет результат прохождения в JSON и дописывает строки в общую таблицу для Excel.
 
-        full_name, group — ФИО и группа из анкеты пользователя (на сайте и в консоли).
+        profile — анкета пользователя (ФИО, группа, пол, возраст) с сайта или из консоли.
         В JSON это блок "user" рядом с полями «Портрета личности».
         """
         self.results_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now()
         json_path = self.results_dir / f"{user_login}_{now.strftime('%Y%m%d_%H%M%S')}.json"
         data = portrait.to_dict()
-        data["user"] = {"login": user_login, "full_name": full_name, "group": group}
+        data["user"] = {"login": user_login, **(profile.to_dict() if profile else {})}
         json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-        self._append_to_csv_summary(user_login, full_name, group, now.strftime("%Y-%m-%d %H:%M:%S"), portrait)
+        self._append_to_csv_summary(user_login, profile, now.strftime("%Y-%m-%d %H:%M:%S"), portrait)
         return json_path
 
-    def _append_to_csv_summary(self, user_login: str, full_name: str, group: str,
+    def _append_to_csv_summary(self, user_login: str, profile: Profile | None,
                                timestamp: str, portrait: Portrait) -> None:
         """Дописывает по строке на каждую пройденную методику в CSV (разделитель «;», открывается в Excel)."""
         csv_path = self.excel_path
+        self.upgrade_results_table()
         file_exists = csv_path.exists()
         passed = [result for result in portrait.results if result.status != Status.NO_DATA]
+        person = ([profile.full_name, profile.group, profile.gender, str(profile.age)]
+                  if profile else ["", "", "", ""])
 
         with csv_path.open("a", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file, delimiter=";")
@@ -218,11 +270,33 @@ class AuthManager:
                 writer.writerow(CSV_HEADER)
             for result in passed:
                 scores_text = ", ".join(f"{score.scale}: {score.raw}" for score in result.scores)
-                writer.writerow([timestamp, user_login, full_name, group, result.method_id,
+                writer.writerow([timestamp, user_login, *person, result.method_id,
                                  result.method_name, STATUS_TITLES[result.status], scores_text or "без шкал"])
+
+    def upgrade_results_table(self) -> None:
+        """Переводит таблицу старого формата (без столбцов «Пол», «Возраст» и т. п.) на новые столбцы.
+
+        Старые строки сохраняются, значения раскладываются по названиям столбцов,
+        для новых столбцов — пустые ячейки.
+        """
+        if not self.excel_path.exists():
+            return
+        with self.excel_path.open(encoding="utf-8-sig", newline="") as file:
+            rows = list(csv.reader(file, delimiter=";"))
+        if not rows or tuple(rows[0]) == CSV_HEADER:
+            return
+        old_header = rows[0]
+        index = {name: position for position, name in enumerate(old_header)}
+        upgraded = [list(CSV_HEADER)]
+        for row in rows[1:]:
+            upgraded.append([row[index[name]] if name in index and index[name] < len(row) else ""
+                             for name in CSV_HEADER])
+        with self.excel_path.open("w", encoding="utf-8-sig", newline="") as file:
+            csv.writer(file, delimiter=";").writerows(upgraded)
 
     def read_results_table(self) -> tuple[list[str], list[list[str]]]:
         """Читает таблицу ответов для показа администратору: (заголовок, строки)."""
+        self.upgrade_results_table()
         if not self.excel_path.exists():
             return list(CSV_HEADER), []
         with self.excel_path.open(encoding="utf-8-sig", newline="") as file:

@@ -84,7 +84,8 @@ class WebTests(unittest.TestCase):
         """Пользователь вошёл и заполнил анкету."""
         browser, location = self.login("user", "ivan", "pass1")
         self.assertEqual(location, "/profile")
-        self.assertEqual(browser.post("/profile", {"full_name": "Иванов  Иван", "group": "ПИ-21"}),
+        self.assertEqual(browser.post("/profile", {"full_name": "Иванов  Иван", "group": "ПИ-21",
+                                                   "gender": "Женский", "age": "17"}),
                          (303, "/select"))
         return browser
 
@@ -205,10 +206,28 @@ class WebTests(unittest.TestCase):
     def test_profile_required(self):
         browser, _ = self.login("user", "ivan", "pass1")
         self.assertEqual(browser.get("/select"), (303, "/profile"))
-        _, page = browser.post("/profile", {"full_name": "  ", "group": "ПИ-21"})
-        self.assertIn("Заполните ФИО и группу", page)
-        self.assertIn('placeholder="ФИО"', page)
-        self.assertIn('placeholder="Группа"', page)
+        _, page = browser.post("/profile", {"full_name": "  ", "group": "ПИ-21", "gender": "Женский", "age": "17"})
+        self.assertIn("Укажите ФИО", page)
+        for placeholder in ("ФИО", "Группа", "Возраст"):
+            self.assertIn(f'placeholder="{placeholder}"', page)
+        self.assertIn('value="Мужской"', page)
+        self.assertIn('value="Женский"', page)
+
+        # Ошибка в одном поле — остальные введённые значения сохраняются в форме
+        _, page = browser.post("/profile", {"full_name": "Иванов Иван", "group": "ПИ-21", "age": "17"})
+        self.assertIn("Укажите пол", page)
+        self.assertIn('value="Иванов Иван"', page)
+        _, page = browser.post("/profile", {"full_name": "Иванов Иван", "group": "ПИ-21",
+                                            "gender": "Мужской", "age": "7"})
+        self.assertIn("Возраст — целое число от 10 до 99", page)
+        self.assertIn('value="Мужской" checked', page)
+        self.assertEqual(browser.get("/select"), (303, "/profile"))
+
+        # Вернуться к анкете можно — поля заполнены прежними значениями
+        browser.post("/profile", {"full_name": "Иванов Иван", "group": "ПИ-21", "gender": "Мужской", "age": "18"})
+        _, page = browser.get("/profile")
+        self.assertIn('value="18"', page)
+        self.assertIn('value="Мужской" checked', page)
 
     def test_exactly_two_different_methods(self):
         browser = self.user_ready()
@@ -278,8 +297,8 @@ class WebTests(unittest.TestCase):
         self.assertIn("Иванов Иван", page)
         self.assertIn("ПИ-21", page)
         _, csv_text = admin.get("/export_csv")
-        self.assertIn(";ivan;Иванов Иван;ПИ-21;m01;", csv_text)
-        self.assertIn(";ivan;Иванов Иван;ПИ-21;m02;", csv_text)
+        self.assertIn(";ivan;Иванов Иван;ПИ-21;Женский;17;m01;", csv_text)
+        self.assertIn(";ivan;Иванов Иван;ПИ-21;Женский;17;m02;", csv_text)
 
         # Новое прохождение не показывает старый результат
         browser.post("/start_survey", {"method_id": ["m01", "m03"]})

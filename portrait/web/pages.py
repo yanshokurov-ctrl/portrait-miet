@@ -14,7 +14,8 @@ import html
 from functools import cache
 from pathlib import Path
 
-from portrait.core.auth import MAX_PASSWORD_LENGTH
+from portrait.core.auth import (GENDERS, MAX_AGE, MAX_FULL_NAME_LENGTH, MAX_GROUP_LENGTH,
+                                 MAX_PASSWORD_LENGTH, MIN_AGE)
 from portrait.core.collector import STATUS_TITLES, format_number
 from portrait.core.contracts import MethodBlock
 from portrait.core.models import Answer, MethodResult, Question, QuestionType, Status
@@ -116,16 +117,28 @@ def login_page(error: str = "", role: str = "user") -> str:
     return layout("Вход", body)
 
 
-def profile_page(full_name: str = "", group: str = "", error: str = "") -> str:
-    """Анкета пользователя — ФИО и группа, как на макете."""
+def profile_page(full_name: str = "", group: str = "", gender: str = "", age: str = "",
+                 error: str = "") -> str:
+    """Анкета пользователя — ФИО и группа, как на макете, плюс пол и возраст."""
+    gender_inputs = "".join(
+        f'<input type="radio" id="gender-{number}" name="gender" value="{esc(name)}"'
+        f'{" checked" if name == gender else ""} required>'
+        f'<label for="gender-{number}">{esc(name)}</label>'
+        for number, name in enumerate(GENDERS, start=1)
+    )
     body = f"""
     <form class="card" method="post" action="/profile">
       {messages(error=error)}
       <input class="pill w-xl" name="full_name" placeholder="ФИО" aria-label="ФИО" value="{esc(full_name)}"
-             maxlength="120" required autocomplete="name">
+             maxlength="{MAX_FULL_NAME_LENGTH}" required autocomplete="name">
       <input class="pill w-l" name="group" placeholder="Группа" aria-label="Группа" value="{esc(group)}"
-             maxlength="40" required>
-      <button class="pill w-m" type="submit" style="margin-top: 80px">Продолжить</button>
+             maxlength="{MAX_GROUP_LENGTH}" required>
+      <div class="profile-row">
+        <div class="segmented" role="radiogroup" aria-label="Пол">{gender_inputs}</div>
+        <input class="pill w-age" name="age" type="number" inputmode="numeric" min="{MIN_AGE}" max="{MAX_AGE}"
+               step="1" placeholder="Возраст" aria-label="Возраст" value="{esc(age)}" required>
+      </div>
+      <button class="pill w-m" type="submit" style="margin-top: 40px">Продолжить</button>
     </form>"""
     return layout("Анкета", body, logged_in=True)
 

@@ -8,7 +8,7 @@
 - вход с выбором роли «Пользователь» / «Администратор»;
 - администратор создаёт и удаляет пользователей, меняет личный пароль (не более 12 символов),
   смотрит ответы пользователей и скачивает их таблицей для Excel;
-- пользователь заполняет анкету (ФИО, группа), выбирает ровно 2 методики,
+- пользователь заполняет анкету (ФИО, группа, пол, возраст), выбирает ровно 2 методики,
   проходит их с кнопками «назад» / «дальше» и по желанию смотрит результаты.
 
 Учётные записи и ответы общие с консольной программой (portrait/core/auth.py).
@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 
-from portrait.core.auth import AuthError, AuthManager
+from portrait.core.auth import AuthError, AuthManager, validate_profile
 from portrait.core.collector import collect
 from portrait.core.contracts import MethodBlock
 from portrait.core.engine import SurveySession
@@ -145,9 +145,13 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         elif path == "/export_csv" and admin:
             self._send_csv()
         elif path == "/profile" and user:
-            self._html(pages.profile_page(user.get("full_name", ""), user.get("group", "")))
+            profile = user.get("profile")
+            if profile:
+                self._html(pages.profile_page(profile.full_name, profile.group, profile.gender, str(profile.age)))
+            else:
+                self._html(pages.profile_page())
         elif path == "/select" and user:
-            if not user.get("full_name"):
+            if not user.get("profile"):
                 self._redirect("/profile")
             else:
                 self._render_select()
@@ -190,7 +194,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             return
 
         sid = uuid.uuid4().hex
-        # Данные сеанса пользователя: full_name, group — анкета; survey — текущий опрос;
+        # Данные сеанса пользователя: profile — анкета (ФИО, группа, пол, возраст); survey — текущий опрос;
         # selected_ids — выбранные методики; intro_seen — методики, инструкцию к которым уже показали;
         # results — результаты завершённого опроса
         self.sessions[sid] = {"login": account.login, "role": account.role}
@@ -229,6 +233,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             self._render_admin(admin, error=str(error))
 
     def _send_csv(self) -> None:
+        self.auth.upgrade_results_table()  # таблица старого формата — на новые столбцы
         csv_path = self.auth.excel_path
         content = csv_path.read_bytes() if csv_path.exists() else "Пока нет данных\n".encode("utf-8-sig")
         self._send(200, content, "text/csv; charset=utf-8",
@@ -237,12 +242,12 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
     # -- пользователь: анкета и выбор методик -------------------------------
 
     def _handle_profile(self, user: dict, form: dict[str, list[str]]) -> None:
-        full_name = " ".join(form.get("full_name", [""])[0].split())
-        group = " ".join(form.get("group", [""])[0].split())
-        if not full_name or not group:
-            self._html(pages.profile_page(full_name, group, error="Заполните ФИО и группу."))
+        values = {name: form.get(name, [""])[0] for name in ("full_name", "group", "gender", "age")}
+        try:
+            user["profile"] = validate_profile(**values)
+        except AuthError as error:
+            self._html(pages.profile_page(**values, error=str(error)))
             return
-        user["full_name"], user["group"] = full_name[:120], group[:40]
         self._redirect("/select")
 
     def _render_select(self, error: str = "") -> None:
@@ -254,7 +259,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self._html(pages.select_page(methods, METHODS_TO_SELECT, error))
 
     def _handle_start_survey(self, user: dict, form: dict[str, list[str]]) -> None:
-        if not user.get("full_name"):
+        if not user.get("profile"):
             self._redirect("/profile")
             return
         # Повторы убираем: «m01, m01» — это одна методика, а не две
@@ -285,7 +290,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
     def _render_survey(self, user: dict, error: str = "") -> None:
         survey: SurveySession | None = user.get("survey")
         if survey is None:
-            self._redirect("/select" if user.get("full_name") else "/profile")
+            self._redirect("/select" if user.get("profile") else "/profile")
             return
         if "results" in user:
             self._html(pages.result_page(user["results"], METHODS_TO_SELECT))
@@ -347,7 +352,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         """Подсчёт и сохранение результата; на экране — только выбранные методики."""
         portrait = collect(survey.finish(), user["login"])
         try:
-            self.auth.save_user_result(user["login"], portrait, user.get("full_name", ""), user.get("group", ""))
+            self.auth.save_user_result(user["login"], portrait, user.get("profile"))
         except OSError as error:
             self._html(pages.error_page(f"Не удалось сохранить результат: {error}"), status=500)
             return

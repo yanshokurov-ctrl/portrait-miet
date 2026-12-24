@@ -8,7 +8,8 @@
 - администратор входит под личным паролем (не более 12 символов, можно сменить),
   создаёт пользователей (придумывает логин и пароль), удаляет их и получает таблицу
   ответов пользователей для Excel;
-- пользователь входит под логином, который создал администратор, выбирает
+- пользователь входит под логином, который создал администратор, заполняет анкету
+  (ФИО, группа, пол, возраст), выбирает
   ровно 2 методики из всех, проходит их и по желанию смотрит свои результаты.
 
 Правила прохождения:
@@ -27,7 +28,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from portrait.core.auth import MAX_PASSWORD_LENGTH, AuthError, AuthManager, UserAccount
+from portrait.core.auth import (GENDERS, MAX_AGE, MAX_PASSWORD_LENGTH, MIN_AGE, AuthError, AuthManager,
+                                 Profile, UserAccount, validate_profile)
 from portrait.core.collector import collect, to_text
 from portrait.core.engine import SurveySession
 from portrait.core.errors import InvalidAnswerError, SessionError, SourceError
@@ -339,19 +341,30 @@ def select_methods(all_methods: list[MethodBlock], input_fn: InputFn, print_fn: 
         return [all_methods[number - 1] for number in sorted(numbers)]
 
 
-def ask_profile(input_fn: InputFn, print_fn: PrintFn) -> tuple[str, str]:
-    """Анкета пользователя: ФИО и группа (обе обязательны). Они попадают в таблицу для Excel.
+def ask_profile(input_fn: InputFn, print_fn: PrintFn) -> Profile:
+    """Анкета пользователя: ФИО, группа, пол, возраст (все обязательны). Они попадают в таблицу для Excel.
 
+    Каждое поле проверяется сразу; при ошибке тот же вопрос задаётся снова.
     Если ввод закрыт (Ctrl+C, конец ввода) — EOFError уходит вызывающему.
     """
-    def ask(prompt: str) -> str:
-        while True:
-            value = " ".join(input_fn(prompt).split())
-            if value:
-                return value
-            print_fn("! Поле нужно заполнить.")
+    # Заготовка с допустимыми значениями: проверяем по одному полю, подставляя остальные
+    sample = {"full_name": "-", "group": "-", "gender": GENDERS[0], "age": MIN_AGE}
 
-    return ask("ФИО: "), ask("Группа: ")
+    def ask(field: str, prompt: str) -> str:
+        while True:
+            value = input_fn(prompt)
+            try:
+                checked = validate_profile(**{**sample, field: value})
+            except AuthError as error:
+                print_fn(f"! {error}")
+                continue
+            return getattr(checked, field)
+
+    full_name = ask("full_name", "ФИО: ")
+    group = ask("group", "Группа: ")
+    gender = ask("gender", "Пол (1 — мужской, 2 — женский): ")
+    age = ask("age", f"Возраст (от {MIN_AGE} до {MAX_AGE}): ")
+    return Profile(full_name, group, gender, age)
 
 
 def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBlock],
@@ -359,7 +372,7 @@ def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBl
              input_fn: InputFn, print_fn: PrintFn) -> int:
     """Сценарий пользователя: анкета → выбор 2 методик → опрос → сохранение → результаты по желанию."""
     try:
-        full_name, group = ask_profile(input_fn, print_fn)
+        profile = ask_profile(input_fn, print_fn)
         selected = select_methods(all_methods, input_fn, print_fn)
     except (EOFError, KeyboardInterrupt):
         print_fn("")
@@ -384,7 +397,7 @@ def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBl
     selected_ids = [method.id for method in selected]
 
     try:
-        auth.save_user_result(account.login, portrait, full_name, group)
+        auth.save_user_result(account.login, portrait, profile)
         Path(out_path).write_text(portrait.to_json() + "\n", encoding="utf-8")
     except OSError as error:
         print_fn("")
