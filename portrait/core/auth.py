@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections.abc import Iterable
 from datetime import datetime
 import hashlib
@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 
 from portrait.core.collector import STATUS_TITLES
-from portrait.core.contracts import MethodBlock
+from portrait.core.contracts import METHODS, MethodBlock
 from portrait.core.excel import SavedResult, build_results_workbook
 from portrait.core.models import MethodResult, Portrait, Status
 
@@ -93,11 +93,28 @@ class UserAccount:
     # Пароль пользователя открытым текстом — чтобы администратор мог его посмотреть.
     # Хранится только у пользователей; у администратора — только хеш.
     password: str = ""
+    # Методики, которые администратор назначил пользователю (id из METHODS, в порядке справочника).
+    # Пустой список — методики ещё не назначены, пройти опрос нельзя.
+    methods: list[str] = field(default_factory=list)
 
 
 def hash_password(password: str) -> str:
     """Возвращает SHA-256 хеш пароля."""
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
+
+
+def normalize_methods(method_ids: Iterable[str]) -> list[str]:
+    """Проверяет набор методик, назначаемых пользователю; возвращает id без повторов, по порядку METHODS.
+
+    Нужна хотя бы одна методика; неизвестный id — AuthError.
+    """
+    chosen = {str(method_id).strip() for method_id in method_ids if str(method_id).strip()}
+    unknown = sorted(chosen - set(METHODS))
+    if unknown:
+        raise AuthError(f"Неизвестные методики: {', '.join(unknown)}.")
+    if not chosen:
+        raise AuthError("Назначьте пользователю хотя бы одну методику.")
+    return [method_id for method_id in METHODS if method_id in chosen]
 
 
 def validate_password(password: str) -> None:
@@ -129,6 +146,9 @@ class AuthManager:
                     password_hash=item["password_hash"],
                     role=item["role"],
                     password=item.get("password", "") if item["role"] == "user" else "",
+                    # Неизвестные id (например, после правки справочника) просто отбрасываются
+                    methods=[method_id for method_id in METHODS if method_id in item.get("methods", [])]
+                    if item["role"] == "user" else [],
                 )
                 self._users[account.login] = account
 
@@ -150,6 +170,7 @@ class AuthManager:
                     "password_hash": acc.password_hash,
                     "role": acc.role,
                     **({"password": acc.password} if acc.role == "user" and acc.password else {}),
+                    **({"methods": list(acc.methods)} if acc.role == "user" else {}),
                 }
                 for acc in self._users.values()
             ]
@@ -185,20 +206,25 @@ class AuthManager:
         account.password_hash = hash_password(new_password)
         self._save()
 
-    def create_user(self, login: str, password: str) -> UserAccount:
-        """Создаёт нового обычного пользователя (вызывается администратором)."""
+    def create_user(self, login: str, password: str, methods: Iterable[str]) -> UserAccount:
+        """Создаёт нового обычного пользователя (вызывается администратором).
+
+        methods — методики, которые пользователь будет проходить (хотя бы одна).
+        """
         clean_login = login.strip()
         if not clean_login:
             raise AuthError("Логин не может быть пустым.")
         if clean_login in self._users:
             raise AuthError(f"Пользователь с логином «{clean_login}» уже существует.")
         validate_password(password)
+        method_ids = normalize_methods(methods)
 
         account = UserAccount(
             login=clean_login,
             password_hash=hash_password(password),
             role="user",
             password=password,
+            methods=method_ids,
         )
         self._users[clean_login] = account
         self._save()
@@ -219,6 +245,20 @@ class AuthManager:
             raise AuthError("Администратора удалить нельзя.")
         del self._users[clean_login]
         self._save()
+
+    def assign_methods(self, login: str, methods: Iterable[str]) -> list[str]:
+        """Назначает пользователю методики (заменяет прежний набор). Возвращает назначенные id."""
+        account = self._users.get(login.strip())
+        if account is None or account.role != "user":
+            raise AuthError(f"Пользователь «{login.strip()}» не найден.")
+        account.methods = normalize_methods(methods)
+        self._save()
+        return list(account.methods)
+
+    def get_user_methods(self, login: str) -> list[str]:
+        """Методики, назначенные пользователю; пустой список — не назначены или пользователя нет."""
+        account = self._users.get(login.strip())
+        return list(account.methods) if account is not None and account.role == "user" else []
 
     def get_user_password(self, login: str) -> str | None:
         """Пароль пользователя для просмотра администратором (изменить его нельзя).

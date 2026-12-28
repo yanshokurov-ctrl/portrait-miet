@@ -6,11 +6,11 @@
 
 Роли:
 - администратор входит под личным паролем (не более 12 символов, можно сменить),
-  создаёт пользователей (придумывает логин и пароль), удаляет их и получает таблицу
-  ответов пользователей для Excel;
+  создаёт пользователей (придумывает логин и пароль) и назначает каждому методики,
+  удаляет пользователей и получает таблицу ответов для Excel;
 - пользователь входит под логином, который создал администратор, заполняет анкету
-  (ФИО, группа, пол, возраст), выбирает
-  ровно 2 методики из всех, проходит их и по желанию смотрит свои результаты.
+  (ФИО, группа, пол, возраст), проходит назначенные ему методики и по желанию
+  смотрит свои результаты. Выбирать методики сам пользователь не может.
 
 Правила прохождения:
 - каждая методика — отдельный тест: перед её вопросами показываются
@@ -29,11 +29,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from portrait.core.auth import (GENDERS, MAX_AGE, MAX_PASSWORD_LENGTH, MIN_AGE, AuthError, AuthManager,
-                                 Profile, UserAccount, validate_profile)
+                                 Profile, UserAccount, normalize_methods, validate_password,
+                                 validate_profile)
 from portrait.core.collector import collect, to_text
 from portrait.core.engine import SurveySession
 from portrait.core.errors import InvalidAnswerError, SessionError, SourceError
-from portrait.core.contracts import MethodBlock
+from portrait.core.contracts import METHODS, MethodBlock
 from portrait.core.models import Answer, Question, QuestionType
 from portrait.sources.json_source import JsonSource
 
@@ -42,9 +43,6 @@ PrintFn = Callable[..., None]
 
 # Сколько раз можно ошибиться при входе, прежде чем программа закроется
 MAX_LOGIN_ATTEMPTS = 3
-# Сколько методик проходит пользователь
-METHODS_TO_SELECT = 2
-
 # Команды пользователя. Пропуска вопросов нет: на каждый вопрос нужно ответить.
 CMD_BACK = "н"
 CMD_FINISH = "з"
@@ -249,11 +247,12 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
         print_fn("")
         print_fn(SEPARATOR)
         print_fn(f"ПАНЕЛЬ АДМИНИСТРАТОРА ({admin.login})")
-        print_fn("  1 — Создать нового пользователя (логин и пароль)")
+        print_fn("  1 — Создать нового пользователя (логин, пароль, методики)")
         print_fn(f"  2 — Изменить пароль администратора (не более {MAX_PASSWORD_LENGTH} символов)")
         print_fn("  3 — Список пользователей и файл ответов для Excel (.xlsx)")
         print_fn("  4 — Удалить пользователя")
         print_fn("  5 — Показать пароль пользователя")
+        print_fn("  6 — Назначить методики пользователю")
         print_fn("  0 — Выйти из программы")
         print_fn(SEPARATOR)
 
@@ -262,8 +261,13 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
             if choice == "1":
                 new_login = input_fn("Придумайте логин для пользователя: ").strip()
                 new_password = input_fn(f"Придумайте пароль (до {MAX_PASSWORD_LENGTH} символов): ")
-                auth.create_user(new_login, new_password)
-                print_fn(f"Пользователь «{new_login}» создан.")
+                # Логин и пароль проверяем до выбора методик, чтобы не выбирать их зря
+                if new_login in auth.list_users():
+                    raise AuthError(f"Пользователь с логином «{new_login}» уже существует.")
+                validate_password(new_password)
+                method_ids = ask_methods(input_fn, print_fn)
+                auth.create_user(new_login, new_password, method_ids)
+                print_fn(f"Пользователь «{new_login}» создан. Методики: {methods_text(method_ids)}")
             elif choice == "2":
                 new_password = input_fn(f"Новый пароль администратора (до {MAX_PASSWORD_LENGTH} символов): ")
                 auth.change_admin_password(admin.login, new_password)
@@ -271,6 +275,8 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
             elif choice == "3":
                 users = auth.list_users()
                 print_fn(f"Созданные пользователи ({len(users)}): {', '.join(users) if users else 'пока нет'}")
+                for user_login in users:
+                    print_fn(f"  {user_login}: {methods_text(auth.get_user_methods(user_login))}")
                 if not auth.load_saved_results():
                     print_fn("Ответов пока нет: файл для Excel появится после первого прохождения.")
                     continue
@@ -303,10 +309,18 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
                     print_fn("Пароль не сохранён: пользователь создан до того, как пароли начали сохраняться.")
                 else:
                     print_fn(f"Пароль пользователя «{login_to_show}»: {password}")
+            elif choice == "6":
+                login_to_assign = input_fn("Логин пользователя: ").strip()
+                if login_to_assign not in auth.list_users():
+                    print_fn(f"! Пользователь «{login_to_assign}» не найден.")
+                    continue
+                method_ids = ask_methods(input_fn, print_fn, auth.get_user_methods(login_to_assign))
+                auth.assign_methods(login_to_assign, method_ids)
+                print_fn(f"Пользователю «{login_to_assign}» назначены методики: {methods_text(method_ids)}")
             elif choice == "0":
                 return 0
             else:
-                print_fn("! Неизвестная команда. Введите 1, 2, 3, 4, 5 или 0.")
+                print_fn("! Неизвестная команда. Введите 1, 2, 3, 4, 5, 6 или 0.")
         except AuthError as error:
             print_fn(f"! Ошибка: {error}")
         except OSError as error:
@@ -321,33 +335,35 @@ def run_admin_menu(admin: UserAccount, auth: AuthManager,
 # ---------------------------------------------------------------------------
 
 
-def select_methods(all_methods: list[MethodBlock], input_fn: InputFn, print_fn: PrintFn,
-                   count: int = METHODS_TO_SELECT) -> list[MethodBlock]:
-    """Предлагает выбрать ровно count разных методик и возвращает их в порядке справочника.
+def ask_methods(input_fn: InputFn, print_fn: PrintFn, current: list[str] | None = None) -> list[str]:
+    """Администратор отмечает методики для пользователя: номера из справочника через пробел или запятую.
 
+    Можно выбрать любое количество, но хотя бы одну. Возвращает id методик по порядку справочника.
     Если ввод закрыт (Ctrl+C, конец ввода) — EOFError уходит вызывающему.
     """
-    print_fn("")
-    print_fn(SEPARATOR)
-    print_fn(f"Доступные методики (выберите ровно {count} номера через пробел или запятую):")
-    for number, method in enumerate(all_methods, start=1):
-        print_fn(f"  {number}. {method.name}")
-    print_fn(SEPARATOR)
+    method_ids = list(METHODS)
+    print_fn("Методики (номер — название):")
+    for number, method_id in enumerate(method_ids, start=1):
+        mark = " *" if current and method_id in current else ""
+        print_fn(f"  {number:>2}. {METHODS[method_id]}{mark}")
+    if current:
+        print_fn("  * — назначены сейчас")
 
     while True:
-        raw = input_fn(f"Введите {count} номера методик (например, 1 5): ")
-        parts = raw.replace(",", " ").split()
-        if len(parts) != count or not all(part.isdigit() for part in parts):
-            print_fn(f"! Нужно указать ровно {count} номера методик.")
+        parts = input_fn("Номера методик для пользователя (например, 1 15): ").replace(",", " ").split()
+        if not parts:
+            print_fn("! Назначьте пользователю хотя бы одну методику.")
             continue
-        numbers = {int(part) for part in parts}
-        if len(numbers) != count:
-            print_fn("! Номера методик не должны повторяться.")
+        if not all(part.isdigit() and 1 <= int(part) <= len(method_ids) for part in parts):
+            print_fn(f"! Номера должны быть от 1 до {len(method_ids)}.")
             continue
-        if not all(1 <= number <= len(all_methods) for number in numbers):
-            print_fn(f"! Номера должны быть от 1 до {len(all_methods)}.")
-            continue
-        return [all_methods[number - 1] for number in sorted(numbers)]
+        return normalize_methods(method_ids[int(part) - 1] for part in parts)
+
+
+def methods_text(method_ids: list[str]) -> str:
+    """«m01, m15» → «1. Оценка особенностей личности; 15. Тест-опросник…» для админа."""
+    numbers = {method_id: number for number, method_id in enumerate(METHODS, start=1)}
+    return "; ".join(f"{numbers[method_id]}. {METHODS[method_id]}" for method_id in method_ids) or "не назначены"
 
 
 def ask_profile(input_fn: InputFn, print_fn: PrintFn) -> Profile:
@@ -376,13 +392,22 @@ def ask_profile(input_fn: InputFn, print_fn: PrintFn) -> Profile:
     return Profile(full_name, group, gender, age)
 
 
+def assigned_methods(login: str, auth: AuthManager, all_methods: list[MethodBlock]) -> list[MethodBlock]:
+    """Методики, которые администратор назначил пользователю, — из загруженных, по порядку справочника."""
+    assigned = set(auth.get_user_methods(login))
+    return [method for method in all_methods if method.id in assigned]
+
+
 def run_user(account: UserAccount, auth: AuthManager, all_methods: list[MethodBlock],
              out_path: str | Path, respondent_id: str | None,
              input_fn: InputFn, print_fn: PrintFn) -> int:
-    """Сценарий пользователя: анкета → выбор 2 методик → опрос → сохранение → результаты по желанию."""
+    """Сценарий пользователя: анкета → опрос по назначенным методикам → сохранение → результаты по желанию."""
+    selected = assigned_methods(account.login, auth, all_methods)
+    if not selected:
+        print_fn("Администратор ещё не назначил вам методики. Обратитесь к администратору.")
+        return 1
     try:
         profile = ask_profile(input_fn, print_fn)
-        selected = select_methods(all_methods, input_fn, print_fn)
     except (EOFError, KeyboardInterrupt):
         print_fn("")
         print_fn("Опрос прерван.")
@@ -435,7 +460,7 @@ def run(methods_folder: str | Path | None = None, out_path: str | Path = "portra
         respondent_id: str | None = None,
         input_fn: InputFn = input, print_fn: PrintFn = print,
         auth: AuthManager | None = None) -> int:
-    """Полный сценарий: загрузка методик → выбор роли и вход → меню админа или опрос по 2 методикам.
+    """Полный сценарий: загрузка методик → выбор роли и вход → меню админа или опрос по назначенным методикам.
 
     auth — хранилище учётных записей; по умолчанию data/users.json и папка results/
     (тесты передают своё во временной папке).

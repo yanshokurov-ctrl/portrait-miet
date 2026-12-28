@@ -16,7 +16,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from portrait.core.auth import AuthManager
+from portrait.core.auth import AuthManager, hash_password
 from portrait.web.app import PortraitWebHandler
 from tests.test_excel import read_workbook
 
@@ -68,7 +68,7 @@ class WebTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         temp = Path(self.temp_dir.name)
         self.auth = AuthManager(temp / "users.json", temp / "results")
-        self.auth.create_user("ivan", "pass1")
+        self.auth.create_user("ivan", "pass1", ["m01", "m02"])
 
         handler = type("Handler", (PortraitWebHandler,),
                        {"auth": self.auth, "methods_folder": FIXTURES, "sessions": {}})
@@ -141,9 +141,23 @@ class WebTests(unittest.TestCase):
 
         _, page = admin.post("/admin_action", {"action": "create_user", "new_login": "petr", "new_pass": "x" * 13})
         self.assertIn("не более 12 символов", page)
+        # Без методик пользователя создать нельзя; введённый логин и отмеченные методики остаются в форме
         _, page = admin.post("/admin_action", {"action": "create_user", "new_login": "petr", "new_pass": "x" * 12})
-        self.assertIn("Пользователь «petr» создан.", page)
+        self.assertIn("Назначьте пользователю хотя бы одну методику", page)
+        self.assertIn('value="petr"', page)
+        _, page = admin.post("/admin_action", {"action": "create_user", "new_login": "petr", "new_pass": "x" * 12,
+                                               "method_id": ["m01", "m99"]})
+        self.assertIn("Неизвестные методики: m99", page)
+        self.assertIn('value="m01" checked', page)
+        self.assertEqual(self.auth.list_users(), ["ivan"])
+
+        _, page = admin.post("/admin_action", {"action": "create_user", "new_login": "petr", "new_pass": "x" * 12,
+                                               "method_id": ["m15", "m01"]})
+        self.assertIn("Пользователь «petr» создан. Назначено методик: 2.", page)
         self.assertIn('<span class="chip-login">petr</span>', page)
+        self.assertEqual(self.auth.get_user_methods("petr"), ["m01", "m15"])
+        # В форме создания — все 20 методик с номерами и названиями
+        self.assertIn("15. Тест-опросник критического мышления (КМ)</span>", page)
         _, page = admin.post("/admin_action", {"action": "change_pass", "admin_pass": "новый"})
         self.assertIn("Пароль администратора изменён.", page)
         _, page = admin.post("/admin_action", {"action": "что-то"})
@@ -155,6 +169,38 @@ class WebTests(unittest.TestCase):
         code, headers, content = admin.get_file("/export_xlsx")
         self.assertEqual(code, 200)
         self.assertEqual(list(read_workbook(content)), ["Нет данных"])
+
+    def test_admin_assigns_methods(self):
+        self.auth.create_user("petr", "pass2", ["m03"])
+        admin, _ = self.login("admin", "admin", "admin")
+        _, page = admin.get("/admin")
+        # Рядом с логином — сколько методик назначено
+        self.assertIn('<span class="chip-count" title="1. Оценка особенностей личности\n'
+                      '2. Индекс устойчивости идентичности">2 методики</span>', page)
+        # Блок назначения: выбран первый пользователь, отмечены его методики; у каждого логина — его методики
+        self.assertIn('<option value="ivan" data-methods="m01 m02" selected>ivan</option>', page)
+        self.assertIn('<option value="petr" data-methods="m03">petr</option>', page)
+        assign_form = page[page.index('id="assign-form"'):]
+        self.assertIn('value="m02" checked', assign_form)
+        self.assertNotIn('value="m03" checked', assign_form)
+
+        _, page = admin.post("/admin_action", {"action": "assign_methods", "login": "petr",
+                                               "method_id": ["m20", "m05"]})
+        self.assertIn("Пользователю «petr» назначено методик: 2.", page)
+        self.assertEqual(self.auth.get_user_methods("petr"), ["m05", "m20"])
+        self.assertIn('<option value="petr" data-methods="m05 m20" selected>petr</option>', page)
+
+        _, page = admin.post("/admin_action", {"action": "assign_methods", "login": "petr"})
+        self.assertIn("Назначьте пользователю хотя бы одну методику", page)
+        self.assertEqual(self.auth.get_user_methods("petr"), ["m05", "m20"])
+        _, page = admin.post("/admin_action", {"action": "assign_methods", "login": "admin", "method_id": ["m01"]})
+        self.assertIn("не найден", page)
+
+        # Пользователь не может назначить методики себе
+        user = self.user_ready()
+        _, page = user.post("/admin_action", {"action": "assign_methods", "login": "ivan", "method_id": ["m03"]})
+        self.assertIn("Сессия не найдена", page)
+        self.assertEqual(self.auth.get_user_methods("ivan"), ["m01", "m02"])
 
     def test_admin_deletes_user(self):
         user = self.user_ready()  # ivan сейчас на сайте
@@ -240,12 +286,32 @@ class WebTests(unittest.TestCase):
         self.assertIn('value="18"', page)
         self.assertIn('value="Мужской" checked', page)
 
-    def test_exactly_two_different_methods(self):
+    def test_user_gets_assigned_methods(self):
         browser = self.user_ready()
-        for chosen in (["m01"], ["m01", "m01"], ["m01", "m02", "m03"], ["x", "y"], ["m01", "x"]):
-            code, page = browser.post("/start_survey", {"method_id": chosen})
-            self.assertEqual(code, 200, chosen)
-            self.assertIn("Нужно выбрать ровно 2 разные методики", page)
+        _, page = browser.get("/select")
+        self.assertIn("Администратор назначил вам 2 методики", page)
+        self.assertNotIn('type="checkbox"', page)  # сам выбрать методики пользователь не может
+        self.assertNotIn("Оценка особенностей личности", page)  # названия методик не показываются
+
+        # Присланный формой выбор не учитывается: опрос идёт по назначению администратора
+        self.auth.assign_methods("ivan", ["m03"])
+        self.assertEqual(browser.post("/start_survey", {"method_id": ["m01", "m02"]}), (303, "/survey"))
+        _, page = browser.get("/survey")
+        self.assertIn("Методика 1 из 1", page)
+
+    def test_user_without_methods(self):
+        self.auth.users_path.write_text(
+            '{"users": [{"login": "old", "password_hash": "' + hash_password("pass") + '", "role": "user"}]}',
+            encoding="utf-8")
+        self.auth._load()
+        browser, _ = self.login("user", "old", "pass")
+        browser.post("/profile", {"full_name": "Старый", "group": "ПИ-20", "gender": "Мужской", "age": "20"})
+        _, page = browser.get("/select")
+        self.assertIn("Администратор ещё не назначил вам методики", page)
+        self.assertNotIn("Начать", page)
+        _, page = browser.post("/start_survey", {})
+        self.assertIn("Администратор ещё не назначил вам методики", page)
+        self.assertEqual(browser.get("/survey"), (303, "/select"))
 
     def test_survey_before_start_redirects(self):
         browser = self.user_ready()
@@ -260,7 +326,8 @@ class WebTests(unittest.TestCase):
         # быть видны в результатах пользователя и в таблице для Excel
         self.server.RequestHandlerClass.methods_folder = REAL_METHODS
         browser = self.user_ready()
-        self.assertEqual(browser.post("/start_survey", {"method_id": ["m14", "m15"]}), (303, "/survey"))
+        self.auth.assign_methods("ivan", ["m14", "m15"])
+        self.assertEqual(browser.post("/start_survey", {}), (303, "/survey"))
         written = 0
         for _ in range(60):
             _, page = browser.get("/survey")
@@ -309,7 +376,7 @@ class WebTests(unittest.TestCase):
 
     def test_full_survey_with_back(self):
         browser = self.user_ready()
-        self.assertEqual(browser.post("/start_survey", {"method_id": ["m02", "m01"]}), (303, "/survey"))
+        self.assertEqual(browser.post("/start_survey", {}), (303, "/survey"))
 
         # Перед методикой — «Методика 1 из 2» и инструкция; назад с первого экрана нельзя
         _, page = browser.get("/survey")
@@ -349,7 +416,8 @@ class WebTests(unittest.TestCase):
         _, page = browser.get("/survey")
         self.assertIn("Опрос завершён", page)
         self.assertIn("Посмотреть результаты", page)
-        self.assertEqual(page.count('class="result"'), 2)  # только 2 выбранные методики
+        self.assertEqual(page.count('class="result"'), 2)  # только 2 назначенные методики
+        page_after_finish = page
 
         # Повторная отправка формы после конца опроса ничего не ломает
         self.assertEqual(browser.post("/answer", {"action": "finish"}), (303, "/survey"))
@@ -363,14 +431,15 @@ class WebTests(unittest.TestCase):
         self.assertIn(";ivan;Иванов Иван;ПИ-21;Женский;17;m01;", csv_text)
         self.assertIn(";ivan;Иванов Иван;ПИ-21;Женский;17;m02;", csv_text)
 
-        # Новое прохождение не показывает старый результат
-        browser.post("/start_survey", {"method_id": ["m01", "m03"]})
+        # «Пройти заново» — новое прохождение назначенных методик, старый результат не показывается
+        self.assertIn('href="/select">Пройти заново</a>', page_after_finish)
+        browser.post("/start_survey", {})
         _, page = browser.get("/survey")
         self.assertIn("Методика 1 из 2", page)
 
     def test_finish_before_end_is_refused(self):
         browser = self.user_ready()
-        browser.post("/start_survey", {"method_id": ["m01", "m02"]})
+        browser.post("/start_survey", {})
         browser.post("/answer", {"action": "start"})
         _, page = browser.post("/answer", {"action": "finish"})
         self.assertIn("Завершить опрос можно только после того", page)
