@@ -236,7 +236,9 @@ button.pill:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 /* анкета: пол и возраст в одну строку */
 .profile-row { display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap; width: 100%; }
 .profile-row .segmented label { font-size: clamp(13px, 1vw, 17px); padding: 12px 20px; }
-.pill.w-age { width: min(200px, 100%); }
+/* поле возраста: ширина в em растёт вместе со шрифтом, боковые отступы меньше обычных —
+   иначе подсказка «Возраст» обрезается на больших экранах */
+.pill.w-age { width: min(8.4em, 100%); padding-left: 0.8em; padding-right: 0.8em; }
 /* у поля возраста убираем стрелки браузера — число вводится с клавиатуры */
 .pill[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .pill[type="number"]::-webkit-outer-spin-button,
