@@ -3,7 +3,14 @@
 Программный модуль для определения личностных характеристик человека по 20 методикам.
 Учебная практика ПМ.01, Колледж ЭИ МИЭТ, 2026.
 
-План работы — [PLAN.md](PLAN.md). Что сделать команде сейчас — [TODO.md](TODO.md). Контракт методики — [docs/contract.md](docs/contract.md). Формат JSON-методик и ключей — [docs/method_format.md](docs/method_format.md). Обработка ошибок — [docs/errors.md](docs/errors.md).
+**Документация — [docs/README.md](docs/README.md)**:
+
+- [установка и запуск](docs/install.md);
+- [руководство пользователя](docs/user_guide.md) и [руководство администратора](docs/admin_guide.md);
+- [архитектура](docs/architecture.md), [API](docs/api.md), [форматы данных](docs/portrait_format.md);
+- [как подключить методику](docs/method_guide.md), [тестирование](docs/testing.md).
+
+План работы — [PLAN.md](PLAN.md). Что сделать команде сейчас — [TODO.md](TODO.md).
 
 ## Запуск
 
@@ -107,7 +114,7 @@ portrait/
     pages.py        # HTML-страницы
     static/         # стили, скрипт, логотип МИЭТ, шрифт
 tests/              # автотесты (unittest)
-docs/               # документация
+docs/               # документация (оглавление — docs/README.md)
 main.py             # точка входа
 ```
 
