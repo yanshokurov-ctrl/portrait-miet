@@ -6,10 +6,11 @@
 
 Сайт повторяет консольную программу:
 - вход с выбором роли «Пользователь» / «Администратор»;
-- администратор создаёт и удаляет пользователей, меняет личный пароль (не более 12 символов),
-  смотрит ответы пользователей и скачивает их таблицей для Excel;
-- пользователь заполняет анкету (ФИО, группа, пол, возраст), выбирает ровно 2 методики,
-  проходит их с кнопками «назад» / «дальше» и по желанию смотрит результаты.
+- администратор создаёт и удаляет пользователей, назначает каждому методики,
+  меняет личный пароль (не более 12 символов), смотрит ответы пользователей
+  и скачивает их для Excel;
+- пользователь заполняет анкету (ФИО, группа, пол, возраст), проходит назначенные
+  ему методики с кнопками «назад» / «дальше» и по желанию смотрит результаты.
 
 Учётные записи и ответы общие с консольной программой (portrait/core/auth.py).
 Разметка страниц — в pages.py, оформление — в static/.
@@ -34,7 +35,7 @@ from portrait.core.contracts import MethodBlock
 from portrait.core.engine import SurveySession
 from portrait.core.errors import InvalidAnswerError, SessionError, SourceError
 from portrait.sources.json_source import JsonSource
-from portrait.ui.console import METHODS_TO_SELECT, parse_answer
+from portrait.ui.console import assigned_methods, parse_answer
 from portrait.web import pages
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -157,7 +158,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             if not user.get("profile"):
                 self._redirect("/profile")
             else:
-                self._render_select()
+                self._render_select(user)
         elif path == "/survey" and user:
             self._render_survey(user)
         elif path in ("/admin", "/export_csv", "/export_xlsx", "/profile", "/select", "/survey"):
@@ -198,7 +199,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
 
         sid = uuid.uuid4().hex
         # Данные сеанса пользователя: profile — анкета (ФИО, группа, пол, возраст); survey — текущий опрос;
-        # selected_ids — выбранные методики; intro_seen — методики, инструкцию к которым уже показали;
+        # selected_ids — назначенные методики текущего опроса; intro_seen — методики, инструкцию к которым уже показали;
         # results — результаты завершённого опроса
         self.sessions[sid] = {"login": account.login, "role": account.role}
         cookie = f"{COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Strict"
@@ -206,19 +207,33 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
 
     # -- администратор ------------------------------------------------------
 
-    def _render_admin(self, admin: dict, message: str = "", error: str = "") -> None:
+    def _render_admin(self, admin: dict, message: str = "", error: str = "", selected_login: str = "",
+                      create_form: dict[str, list[str]] | None = None) -> None:
+        """Панель администратора; create_form — данные формы создания, если создать не удалось
+        (логин и отмеченные методики подставляются обратно, пароль — нет)."""
         if not error and self.auth.has_default_password(admin["login"]):
             error = "У администратора стандартный пароль. Смените его."
-        users = [(login, self.auth.get_user_password(login)) for login in self.auth.list_users()]
+        users = [(login, self.auth.get_user_password(login), self.auth.get_user_methods(login))
+                 for login in self.auth.list_users()]
         self._html(pages.admin_page(admin["login"], users, self.auth.read_results_table(),
-                                    message, error))
+                                    message, error, selected_login,
+                                    create_login=(create_form or {}).get("new_login", [""])[0],
+                                    create_methods=(create_form or {}).get("method_id", [])))
 
     def _handle_admin_action(self, admin: dict, form: dict[str, list[str]]) -> None:
         action = form.get("action", [""])[0]
         try:
             if action == "create_user":
-                account = self.auth.create_user(form.get("new_login", [""])[0], form.get("new_pass", [""])[0])
-                self._render_admin(admin, message=f"Пользователь «{account.login}» создан.")
+                account = self.auth.create_user(form.get("new_login", [""])[0], form.get("new_pass", [""])[0],
+                                                form.get("method_id", []))
+                self._render_admin(admin, message=f"Пользователь «{account.login}» создан. "
+                                                  f"Назначено методик: {len(account.methods)}.",
+                                   selected_login=account.login)
+            elif action == "assign_methods":
+                login = form.get("login", [""])[0].strip()
+                method_ids = self.auth.assign_methods(login, form.get("method_id", []))
+                self._render_admin(admin, message=f"Пользователю «{login}» назначено методик: {len(method_ids)}.",
+                                   selected_login=login)
             elif action == "delete_user":
                 login = form.get("login", [""])[0]
                 self.auth.delete_user(login)
@@ -233,7 +248,10 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             else:
                 self._render_admin(admin, error="Неизвестное действие.")
         except AuthError as error:
-            self._render_admin(admin, error=str(error))
+            if action == "create_user":
+                self._render_admin(admin, error=str(error), create_form=form)
+            else:
+                self._render_admin(admin, error=str(error), selected_login=form.get("login", [""])[0].strip())
 
     def _send_csv(self) -> None:
         self.auth.upgrade_results_table()  # таблица старого формата — на новые столбцы
@@ -253,7 +271,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self._send(200, content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                    {"Content-Disposition": f'attachment; filename="{filename}"'})
 
-    # -- пользователь: анкета и выбор методик -------------------------------
+    # -- пользователь: анкета и назначенные методики -----------------------
 
     def _handle_profile(self, user: dict, form: dict[str, list[str]]) -> None:
         values = {name: form.get(name, [""])[0] for name in ("full_name", "group", "gender", "age")}
@@ -264,33 +282,38 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             return
         self._redirect("/select")
 
-    def _render_select(self, error: str = "") -> None:
+    def _assigned(self, user: dict) -> list[MethodBlock] | None:
+        """Назначенные пользователю методики (свежие: администратор мог их изменить).
+
+        None — методики не загрузились (страница с ошибкой уже показана).
+        """
         try:
-            methods = self._load_methods()
-        except SourceError as load_error:
-            self._html(pages.error_page(f"Не удалось загрузить методики: {load_error}"), status=500)
-            return
-        self._html(pages.select_page(methods, METHODS_TO_SELECT, error))
+            return assigned_methods(user["login"], self.auth, self._load_methods())
+        except SourceError as error:
+            self._html(pages.error_page(f"Не удалось загрузить методики: {error}"), status=500)
+            return None
+
+    def _render_select(self, user: dict, error: str = "") -> None:
+        """Перед опросом: сколько методик назначено и кнопка «Начать» (названия методик не показываются)."""
+        selected = self._assigned(user)
+        if selected is not None:
+            self._html(pages.assigned_page(len(selected), error))
 
     def _handle_start_survey(self, user: dict, form: dict[str, list[str]]) -> None:
         if not user.get("profile"):
             self._redirect("/profile")
             return
-        # Повторы убираем: «m01, m01» — это одна методика, а не две
-        chosen_ids = set(form.get("method_id", []))
-        try:
-            all_methods = self._load_methods()
-        except SourceError as error:
-            self._html(pages.error_page(f"Не удалось загрузить методики: {error}"), status=500)
+        # Методики берутся только из назначения администратора; присланный формой выбор не учитывается
+        selected = self._assigned(user)
+        if selected is None:
             return
-        selected = [method for method in all_methods if method.id in chosen_ids]
-        if len(chosen_ids) != METHODS_TO_SELECT or len(selected) != METHODS_TO_SELECT:
-            self._render_select(error=f"Нужно выбрать ровно {METHODS_TO_SELECT} разные методики.")
+        if not selected:
+            self._render_select(user)
             return
         try:
             survey = SurveySession(selected)
         except SessionError as error:
-            self._render_select(error=f"Не удалось начать опрос: {error}")
+            self._render_select(user, error=f"Не удалось начать опрос: {error}")
             return
 
         user["survey"] = survey
@@ -307,7 +330,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
             self._redirect("/select" if user.get("profile") else "/profile")
             return
         if "results" in user:
-            self._html(pages.result_page(user["results"], METHODS_TO_SELECT))
+            self._html(pages.result_page(user["results"]))
             return
 
         progress = survey.progress()
@@ -364,7 +387,7 @@ class PortraitWebHandler(BaseHTTPRequestHandler):
         self._redirect("/survey")
 
     def _finish(self, user: dict, survey: SurveySession) -> None:
-        """Подсчёт и сохранение результата; на экране — только выбранные методики."""
+        """Подсчёт и сохранение результата; на экране — только назначенные методики."""
         portrait = collect(survey.finish(), user["login"])
         try:
             self.auth.save_user_result(user["login"], portrait, user.get("profile"))

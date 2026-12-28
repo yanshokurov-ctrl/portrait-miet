@@ -20,7 +20,7 @@ from portrait.core.errors import InvalidAnswerError
 from portrait.core.models import Answer, Option, Question, QuestionType, Status
 from portrait.sources.json_source import JsonSource
 from portrait.core.auth import AuthManager
-from portrait.ui.console import parse_answer, run, run_survey, select_methods
+from portrait.ui.console import ask_methods, parse_answer, run, run_survey
 from tests.test_excel import read_workbook
 
 FIXTURES = Path(__file__).parent / "fixtures" / "methods"
@@ -29,9 +29,10 @@ FIXTURES = Path(__file__).parent / "fixtures" / "methods"
 FULL_INPUT = ["1", "2", "3", "1", "4", "3", "2", "1", "Взвешиваю за и против"]
 FINISH = "з"
 
-# Вход пользователем ivan, анкета (ФИО, группа, пол — 2 = женский, возраст) и выбор методик 1 и 2 (m01 и m02 — первые 6 ответов FULL_INPUT)
+# Вход пользователем ivan и анкета (ФИО, группа, пол — 2 = женский, возраст).
+# Администратор назначил ivan методики m01 и m02 — на них первые 6 ответов FULL_INPUT.
 USER_LOGIN = ["2", "ivan", "pass1", "Иванов Иван", "ПИ-21", "2", "17"]
-USER_INPUT = USER_LOGIN + ["1 2"] + FULL_INPUT[:6] + [FINISH]
+USER_INPUT = USER_LOGIN + FULL_INPUT[:6] + [FINISH]
 
 
 class FakeConsole:
@@ -175,41 +176,45 @@ class RunSurveyTests(unittest.TestCase):
         self.assertFalse(completed)
 
 
-class SelectMethodsTests(unittest.TestCase):
-    """Выбор ровно двух разных методик."""
+class AskMethodsTests(unittest.TestCase):
+    """Администратор отмечает методики для пользователя номерами из справочника."""
 
-    def setUp(self):
-        self.methods = JsonSource(FIXTURES).load_methods()
-
-    def select(self, lines):
+    def ask(self, lines, current=None):
         console = FakeConsole(lines)
-        return select_methods(self.methods, console.input, console.print), console
+        return ask_methods(console.input, console.print, current), console
 
-    def test_two_numbers(self):
-        selected, _ = self.select(["3, 1"])
-        self.assertEqual([method.id for method in selected], ["m01", "m03"])
+    def test_numbers_any_count(self):
+        selected, console = self.ask(["15, 1 15"])
+        self.assertEqual(selected, ["m01", "m15"])  # без повторов, по порядку справочника
+        self.assertIn("15. Тест-опросник критического мышления (КМ)", console.text)
+        selected, _ = self.ask(["7"])
+        self.assertEqual(selected, ["m07"])
 
     def test_wrong_input_asks_again(self):
-        selected, console = self.select(["1", "1 1", "1 9", "а б", "1 2 3", "2 3"])
-        self.assertEqual([method.id for method in selected], ["m02", "m03"])
-        self.assertIn("! Нужно указать ровно 2 номера методик.", console.text)
-        self.assertIn("! Номера методик не должны повторяться.", console.text)
-        self.assertIn("! Номера должны быть от 1 до 3.", console.text)
+        selected, console = self.ask(["", "0", "21", "а б", "2 3"])
+        self.assertEqual(selected, ["m02", "m03"])
+        self.assertIn("! Назначьте пользователю хотя бы одну методику.", console.text)
+        self.assertEqual(console.text.count("! Номера должны быть от 1 до 20."), 3)
+
+    def test_current_methods_marked(self):
+        _, console = self.ask(["1"], current=["m02"])
+        self.assertIn(" 2. Индекс устойчивости идентичности *", console.text)
+        self.assertIn("* — назначены сейчас", console.text)
 
     def test_closed_input(self):
         with self.assertRaises(EOFError):
-            self.select([])
+            self.ask([])
 
 
 class RunTests(unittest.TestCase):
-    """Полный сценарий: загрузка → вход → опрос по 2 методикам → отчёт → JSON-файл."""
+    """Полный сценарий: загрузка → вход → опрос по назначенным методикам → отчёт → JSON-файл."""
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         temp = Path(self.temp_dir.name)
         self.out = temp / "portrait.json"
         self.auth = AuthManager(temp / "users.json", temp / "results")
-        self.auth.create_user("ivan", "pass1")
+        self.auth.create_user("ivan", "pass1", ["m01", "m02"])
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -266,7 +271,7 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("ПОРТРЕТ ЛИЧНОСТИ\nРеспондент", console.text)
 
     def test_interrupted_run_saves_nothing(self):
-        code, console = self.run_console(USER_LOGIN + ["1 2", "1", "2"])
+        code, console = self.run_console(USER_LOGIN + ["1", "2"])
         self.assertEqual(code, 1)
         self.assertIn("Результат не сохранён", console.text)
         self.assertFalse(self.out.exists())
@@ -317,21 +322,64 @@ class RunTests(unittest.TestCase):
         code, console = self.run_console([
             "1", "admin", "admin",
             "1", "petr", "1234567890123",   # 13 символов — нельзя
+            "1", "ivan", "pass",            # такой логин уже есть — методики не спрашиваются
             "1", "petr", "123456789012",    # 12 символов — можно
+            "15 1",                         # методики для petr
             "2", "новый_пароль",
             "3", "0",
         ])
         self.assertEqual(code, 0)
         self.assertIn("! У администратора стандартный пароль", console.text)
         self.assertIn("не более 12 символов", console.text)
-        self.assertIn("Пользователь «petr» создан.", console.text)
+        self.assertIn("! Ошибка: Пользователь с логином «ivan» уже существует.", console.text)
+        self.assertIn("Пользователь «petr» создан. Методики: 1. Оценка особенностей личности; "
+                      "15. Тест-опросник критического мышления (КМ)", console.text)
+        self.assertEqual(console.text.count("Методики (номер — название):"), 1)
+        self.assertEqual(self.auth.get_user_methods("petr"), ["m01", "m15"])
         self.assertIn("Пароль администратора изменён.", console.text)
         self.assertIn("Созданные пользователи (2): ivan, petr", console.text)
         self.auth.authenticate("petr", "123456789012", expected_role="user")
         self.auth.authenticate("admin", "новый_пароль", expected_role="admin")
 
+    def test_user_without_methods(self):
+        self.auth.create_user("petr", "pass2", ["m01"])
+        self.auth.users_path.write_text(self.auth.users_path.read_text(encoding="utf-8").replace(
+            '"methods": [\n        "m01"\n      ]', '"methods": []'), encoding="utf-8")
+        auth = AuthManager(self.auth.users_path, self.auth.results_dir)
+        self.assertEqual(auth.get_user_methods("petr"), [])
+        code, console = self.run_console(["2", "petr", "pass2"], auth=auth)
+        self.assertEqual(code, 1)
+        self.assertIn("Администратор ещё не назначил вам методики", console.text)
+        self.assertFalse(self.out.exists())
+
+    def test_user_gets_assigned_methods(self):
+        # Назначены m02 и m03: опрос идёт по ним, без выбора методик пользователем
+        self.auth.assign_methods("ivan", ["m03", "m02"])
+        code, console = self.run_console(USER_LOGIN + FULL_INPUT[3:] + [FINISH, "д"])
+        self.assertEqual(code, 0, console.text)
+        self.assertIn("Методик: 2, вопросов: 6", console.text)
+        self.assertNotIn("Доступные методики", console.text)
+        data = json.loads(self.out.read_text(encoding="utf-8"))
+        passed = [result["method_id"] for result in data["results"] if result["status"] != "no_data"]
+        self.assertEqual(passed, ["m02", "m03"])
+
+    def test_admin_assigns_methods(self):
+        code, console = self.run_console([
+            "1", "admin", "admin",
+            "6", "нет такого",
+            "6", "ivan", "", "3 1",
+            "3", "0",
+        ])
+        self.assertEqual(code, 0)
+        self.assertIn("! Пользователь «нет такого» не найден.", console.text)
+        self.assertIn(" 2. Индекс устойчивости идентичности *", console.text)  # текущие отмечены
+        self.assertIn("Пользователю «ivan» назначены методики: 1. Оценка особенностей личности; 3. Критическое мышление",
+                      console.text)
+        self.assertIn("  ivan: 1. Оценка особенностей личности; 3. Критическое мышление", console.text)
+        self.assertEqual(self.auth.get_user_methods("ivan"), ["m01", "m03"])
+
     def test_admin_deletes_user(self):
-        self.auth.create_user("petr", "pass2")
+        self.auth.create_user("petr", "pass2", ["m01", "m02"])
         code, console = self.run_console([
             "1", "admin", "admin",
             "4", "petr", "н",        # передумал

@@ -36,7 +36,7 @@ class AuthManagerTests(unittest.TestCase):
         self.assertIsNone(self.auth.get_user_password("admin"))
 
     def test_admin_can_see_user_password(self):
-        self.auth.create_user("ivan", "pass1")
+        self.auth.create_user("ivan", "pass1", ["m01", "m02"])
         self.assertEqual(self.auth.get_user_password("ivan"), "pass1")
         self.assertIsNone(self.auth.get_user_password("нет такого"))
         # Пароль сохраняется между запусками
@@ -71,24 +71,58 @@ class AuthManagerTests(unittest.TestCase):
         reloaded.authenticate("admin", "новый", expected_role="admin")
 
     def test_only_admin_password_changed_here(self):
-        self.auth.create_user("ivan", "pass1")
+        self.auth.create_user("ivan", "pass1", ["m01", "m02"])
         with self.assertRaises(AuthError):
             self.auth.change_admin_password("ivan", "другой")
 
     def test_create_user(self):
-        self.auth.create_user(" ivan ", "pass1")
+        self.auth.create_user(" ivan ", "pass1", ["m01", "m02"])
         self.assertEqual(self.auth.list_users(), ["ivan"])
         self.auth.authenticate("ivan", "pass1", expected_role="user")
         with self.assertRaises(AuthError):
-            self.auth.create_user("ivan", "другой")
+            self.auth.create_user("ivan", "другой", ["m01", "m02"])
         with self.assertRaises(AuthError):
-            self.auth.create_user("", "pass1")
+            self.auth.create_user("", "pass1", ["m01", "m02"])
         with self.assertRaises(AuthError):
-            self.auth.create_user("petr", "x" * 13)
+            self.auth.create_user("petr", "x" * 13, ["m01", "m02"])
+
+    def test_assigned_methods(self):
+        # Повторы убираются, порядок — как в справочнике методик
+        account = self.auth.create_user("ivan", "pass1", ["m15", " m02 ", "m15"])
+        self.assertEqual(account.methods, ["m02", "m15"])
+        self.assertEqual(self.auth.get_user_methods("ivan"), ["m02", "m15"])
+        with self.assertRaisesRegex(AuthError, "хотя бы одну методику"):
+            self.auth.create_user("petr", "pass2", [])
+        with self.assertRaisesRegex(AuthError, "Неизвестные методики: m99"):
+            self.auth.create_user("petr", "pass2", ["m01", "m99"])
+        self.assertEqual(self.auth.list_users(), ["ivan"])  # с ошибкой пользователь не создаётся
+
+        self.assertEqual(self.auth.assign_methods(" ivan ", ["m20", "m01", "m03"]), ["m01", "m03", "m20"])
+        with self.assertRaisesRegex(AuthError, "хотя бы одну"):
+            self.auth.assign_methods("ivan", [""])
+        with self.assertRaisesRegex(AuthError, "не найден"):
+            self.auth.assign_methods("admin", ["m01"])
+        with self.assertRaisesRegex(AuthError, "не найден"):
+            self.auth.assign_methods("нет такого", ["m01"])
+        self.assertEqual(self.auth.get_user_methods("admin"), [])
+
+        # Назначение сохраняется между запусками
+        reloaded = AuthManager(self.users_path, self.temp / "results")
+        self.assertEqual(reloaded.get_user_methods("ivan"), ["m01", "m03", "m20"])
+
+    def test_old_users_file_without_methods(self):
+        # Пользователи, созданные до назначения методик, загружаются с пустым списком
+        self.users_path.write_text(
+            '{"users": [{"login": "old", "password_hash": "x", "role": "user"},'
+            ' {"login": "bad", "password_hash": "x", "role": "user", "methods": ["m99", "m05"]}]}',
+            encoding="utf-8")
+        reloaded = AuthManager(self.users_path, self.temp / "results")
+        self.assertEqual(reloaded.get_user_methods("old"), [])
+        self.assertEqual(reloaded.get_user_methods("bad"), ["m05"])
 
     def test_delete_user(self):
-        self.auth.create_user("ivan", "pass1")
-        self.auth.create_user("petr", "pass2")
+        self.auth.create_user("ivan", "pass1", ["m01", "m02"])
+        self.auth.create_user("petr", "pass2", ["m01", "m02"])
         self.auth.delete_user(" ivan ")
         self.assertEqual(self.auth.list_users(), ["petr"])
         with self.assertRaisesRegex(AuthError, "Неверный логин или пароль"):
@@ -96,7 +130,7 @@ class AuthManagerTests(unittest.TestCase):
         # Удаление сохраняется между запусками, логин можно занять снова
         reloaded = AuthManager(self.users_path, self.temp / "results")
         self.assertEqual(reloaded.list_users(), ["petr"])
-        reloaded.create_user("ivan", "новый")
+        reloaded.create_user("ivan", "новый", ["m01", "m02"])
 
     def test_delete_user_errors(self):
         with self.assertRaisesRegex(AuthError, "не найден"):
@@ -106,7 +140,7 @@ class AuthManagerTests(unittest.TestCase):
         self.auth.authenticate("admin", "admin", expected_role="admin")
 
     def test_roles_do_not_mix(self):
-        self.auth.create_user("ivan", "pass1")
+        self.auth.create_user("ivan", "pass1", ["m01", "m02"])
         with self.assertRaisesRegex(AuthError, "администратора"):
             self.auth.authenticate("ivan", "pass1", expected_role="admin")
         with self.assertRaisesRegex(AuthError, "пользователя"):

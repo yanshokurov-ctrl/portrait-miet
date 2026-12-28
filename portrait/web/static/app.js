@@ -1,5 +1,5 @@
 // Небольшие улучшения интерфейса. Сайт работает и без JavaScript:
-// все проверки (ровно 2 методики, длина пароля) повторяются на сервере.
+// все проверки (методики, длина пароля) повторяются на сервере.
 
 (function () {
   // Переключатель темы полей: светлая / тёмная, выбор запоминается в браузере
@@ -36,20 +36,30 @@
     });
   });
 
-  // Выбор методик: счётчик «Выбрано N из 2», лишние варианты блокируются
-  var form = document.getElementById("methods-form");
-  if (form) {
-    var need = parseInt(form.dataset.need, 10);
-    var boxes = form.querySelectorAll("input[type=checkbox]");
-    var counter = document.getElementById("methods-counter");
-    var submit = form.querySelector("button[type=submit]");
+  // Методики в панели администратора: счётчик «выбрано N» у каждой группы флажков
+  document.querySelectorAll("[data-counter]").forEach(function (counter) {
+    var form = counter.closest("form");
+    var boxes = form.querySelectorAll("input[name=method_id]");
     function update() {
-      var checked = form.querySelectorAll("input[type=checkbox]:checked").length;
-      counter.textContent = "Выбрано " + checked + " из " + need;
-      submit.disabled = checked !== need;
-      boxes.forEach(function (box) { box.disabled = !box.checked && checked >= need; });
+      var checked = form.querySelectorAll("input[name=method_id]:checked").length;
+      counter.textContent = "выбрано " + checked + " из " + boxes.length;
     }
     boxes.forEach(function (box) { box.addEventListener("change", update); });
+    form.addEventListener("methods-changed", update);
     update();
+  });
+
+  // «Назначить методики»: при выборе другого пользователя отмечаются его текущие методики
+  var assignLogin = document.getElementById("assign-login");
+  if (assignLogin) {
+    assignLogin.addEventListener("change", function () {
+      var option = assignLogin.options[assignLogin.selectedIndex];
+      var ids = (option.dataset.methods || "").split(" ");
+      var form = assignLogin.form;
+      form.querySelectorAll("input[name=method_id]").forEach(function (box) {
+        box.checked = ids.indexOf(box.value) !== -1;
+      });
+      form.dispatchEvent(new Event("methods-changed"));
+    });
   }
 })();

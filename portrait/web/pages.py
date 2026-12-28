@@ -17,7 +17,7 @@ from pathlib import Path
 from portrait.core.auth import (GENDERS, MAX_AGE, MAX_FULL_NAME_LENGTH, MAX_GROUP_LENGTH,
                                  MAX_PASSWORD_LENGTH, MIN_AGE)
 from portrait.core.collector import STATUS_TITLES, format_number
-from portrait.core.contracts import MethodBlock
+from portrait.core.contracts import METHODS
 from portrait.core.models import Answer, MethodResult, Question, QuestionType, Status
 
 # Вопрос длиннее этого числа символов показывается мелким шрифтом
@@ -144,27 +144,46 @@ def profile_page(full_name: str = "", group: str = "", gender: str = "", age: st
 
 
 # ---------------------------------------------------------------------------
-# Выбор методик
+# Назначенные методики
 # ---------------------------------------------------------------------------
 
 
-def select_page(methods: list[MethodBlock], need: int, error: str = "") -> str:
-    """Список всех методик; выбрать нужно ровно need штук."""
-    items = "\n".join(
-        f'<label class="option"><input type="checkbox" name="method_id" value="{esc(m.id)}">'
-        f'<span>{esc(m.name)}</span></label>'
-        for m in methods
-    )
+def methods_word(count: int) -> str:
+    """1 методика, 2 методики, 5 методик."""
+    if count % 10 == 1 and count % 100 != 11:
+        return "методика"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "методики"
+    return "методик"
+
+
+def assigned_page(count: int, error: str = "") -> str:
+    """Перед опросом: сколько методик назначил администратор (названия по ТЗ не показываются)."""
+    if count:
+        text = (f"Администратор назначил вам {count} {methods_word(count)}. "
+                "Перед каждой методикой будет инструкция.")
+        action = '<button class="pill w-m" type="submit">Начать</button>'
+    else:
+        text = "Администратор ещё не назначил вам методики. Обратитесь к администратору."
+        action = '<a class="pill w-m small" href="/logout">выйти</a>'
     body = f"""
-    <form class="card wide" id="methods-form" method="post" action="/start_survey" data-need="{need}">
-      <h1 class="card-title">Выберите {need} методики</h1>
-      <p class="card-subtitle">Отметьте ровно {need} методики, которые хотите пройти</p>
+    <form class="card medium" method="post" action="/start_survey">
+      <h1 class="card-title">Ваши методики</h1>
       {messages(error=error)}
-      <div class="panel"><div class="methods">{items}</div></div>
-      <div class="counter" id="methods-counter" aria-live="polite"></div>
-      <button class="pill w-m" type="submit">Начать</button>
+      <p class="card-subtitle">{esc(text)}</p>
+      {action}
     </form>"""
-    return layout("Выбор методик", body, logged_in=True)
+    return layout("Методики", body, logged_in=True)
+
+
+def methods_checklist(checked: list[str] = ()) -> str:
+    """Флажки всех 20 методик (для администратора — с номерами и названиями)."""
+    return "\n".join(
+        f'<label class="option"><input type="checkbox" name="method_id" value="{esc(method_id)}"'
+        f'{" checked" if method_id in checked else ""}>'
+        f'<span>{number}. {esc(name)}</span></label>'
+        for number, (method_id, name) in enumerate(METHODS.items(), start=1)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +323,7 @@ def _result_card(result: MethodResult) -> str:
         </div>"""
 
 
-def result_page(results: list[MethodResult], need: int) -> str:
+def result_page(results: list[MethodResult]) -> str:
     """Опрос завершён; результаты открываются по кнопке — если пользователь захочет."""
     cards = "".join(_result_card(result) for result in results)
     body = f"""
@@ -316,7 +335,7 @@ def result_page(results: list[MethodResult], need: int) -> str:
         {cards}
       </details>
       <div class="row">
-        <a class="pill w-l small" href="/select">Пройти ещё {need} методики</a>
+        <a class="pill w-l small" href="/select">Пройти заново</a>
         <a class="pill w-s small" href="/logout">выйти</a>
       </div>
     </div>"""
@@ -334,7 +353,7 @@ EYE_ICON = ('<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" 
             '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>')
 
 
-def _user_chip(login: str, password: str | None) -> str:
+def _user_chip(login: str, password: str | None, methods: list[str]) -> str:
     """Пользователь в панели администратора: логин, пароль под точками, «глаз», удаление.
 
     Пароль только для просмотра: поле readonly и без name, на сервер оно не отправляется.
@@ -347,9 +366,12 @@ def _user_chip(login: str, password: str | None) -> str:
                   f'size="{max(len(password), 4)}" aria-label="Пароль пользователя {esc(login)}">'
                   f'<button class="chip-icon reveal" type="button" title="Показать пароль" '
                   f'aria-label="Показать пароль пользователя {esc(login)}" aria-pressed="false">{EYE_ICON}</button>')
+    names = "\n".join(f"{list(METHODS).index(m) + 1}. {METHODS[m]}" for m in methods)
+    count = (f'<span class="chip-count" title="{esc(names)}">{len(methods)} {methods_word(len(methods))}</span>'
+             if methods else '<span class="chip-count none" title="Методики не назначены">нет методик</span>')
     return (
         f'<div class="chip">'
-        f'<span class="chip-login">{esc(login)}</span>{secret}'
+        f'<span class="chip-login">{esc(login)}</span>{count}{secret}'
         f'<form class="chip-form" method="post" action="/admin_action" '
         f'data-confirm="Удалить пользователя «{esc(login)}»? Войти под этим логином будет нельзя.">'
         f'<input type="hidden" name="action" value="delete_user">'
@@ -360,13 +382,44 @@ def _user_chip(login: str, password: str | None) -> str:
     )
 
 
-def admin_page(admin_login: str, users: list[tuple[str, str | None]], table: tuple[list[str], list[list[str]]],
-               message: str = "", error: str = "") -> str:
-    """Панель администратора: пользователи, пароль, ответы и выгрузка для Excel.
+def _assign_panel(users: list[tuple[str, str | None, list[str]]], selected_login: str = "") -> str:
+    """Назначение методик уже созданному пользователю: выбрать логин, отметить методики, сохранить.
 
-    users — пары (логин, пароль); пароль None, если он не сохранён.
+    Без JavaScript отмечены методики выбранного пользователя; с JavaScript флажки
+    переключаются сразу при выборе другого логина (методики берутся из data-methods).
     """
-    chips = "".join(_user_chip(login, password) for login, password in users) \
+    if not users:
+        return ""
+    logins = [login for login, _, _ in users]
+    current = selected_login if selected_login in logins else logins[0]
+    options = "".join(
+        f'<option value="{esc(login)}" data-methods="{esc(" ".join(methods))}"'
+        f'{" selected" if login == current else ""}>{esc(login)}</option>'
+        for login, _, methods in users
+    )
+    checked = next(methods for login, _, methods in users if login == current)
+    return f"""
+      <form class="panel" id="assign-form" method="post" action="/admin_action">
+        <input type="hidden" name="action" value="assign_methods">
+        <h2>Назначить методики</h2>
+        <p class="hint">Пользователь проходит только те методики, которые назначил администратор.</p>
+        <select class="pill w-l" name="login" id="assign-login" aria-label="Пользователь">{options}</select>
+        <div class="methods">{methods_checklist(checked)}</div>
+        <div class="counter" data-counter aria-live="polite"></div>
+        <button class="pill w-m" type="submit">Сохранить</button>
+      </form>"""
+
+
+def admin_page(admin_login: str, users: list[tuple[str, str | None, list[str]]],
+               table: tuple[list[str], list[list[str]]], message: str = "", error: str = "",
+               selected_login: str = "", create_login: str = "", create_methods: list[str] = ()) -> str:
+    """Панель администратора: пользователи и их методики, пароль, ответы и выгрузка для Excel.
+
+    users — (логин, пароль, назначенные методики); пароль None, если он не сохранён.
+    selected_login — чьи методики открыть в блоке «Назначить методики»;
+    create_login, create_methods — что было введено в форме создания (если создать не удалось).
+    """
+    chips = "".join(_user_chip(login, password, methods) for login, password, methods in users) \
         or '<span class="hint">пока нет</span>'
 
     header, rows = table
@@ -391,9 +444,14 @@ def admin_page(admin_login: str, users: list[tuple[str, str | None]], table: tup
         <form class="panel" method="post" action="/admin_action">
           <input type="hidden" name="action" value="create_user">
           <h2>Создать пользователя</h2>
-          <input class="pill w-xl" name="new_login" placeholder="Логин" aria-label="Логин пользователя" required>
+          <input class="pill w-xl" name="new_login" placeholder="Логин" aria-label="Логин пользователя"
+                 value="{esc(create_login)}" required>
           <input class="pill w-xl" name="new_pass" placeholder="Пароль" aria-label="Пароль пользователя"
                  maxlength="{MAX_PASSWORD_LENGTH}" required autocomplete="off">
+          <details class="method-picker"{" open" if create_methods else ""}>
+            <summary class="pill w-xl">Методики <span data-counter></span></summary>
+            <div class="methods">{methods_checklist(create_methods)}</div>
+          </details>
           <button class="pill w-m" type="submit">Создать</button>
         </form>
         <form class="panel" method="post" action="/admin_action">
@@ -409,8 +467,9 @@ def admin_page(admin_login: str, users: list[tuple[str, str | None]], table: tup
       <div class="panel">
         <h2>Пользователи ({len(users)})</h2>
         <div class="chips">{chips}</div>
-        <p class="hint">Пароль скрыт точками — нажмите на «глаз», чтобы его увидеть. Изменить пароль пользователя нельзя.<br>Удалённый пользователь больше не сможет войти. Его сохранённые ответы остаются в таблице.</p>
+        <p class="hint">Рядом с логином — сколько методик назначено (наведите, чтобы увидеть названия).<br>Пароль скрыт точками — нажмите на «глаз», чтобы его увидеть. Изменить пароль пользователя нельзя.<br>Удалённый пользователь больше не сможет войти. Его сохранённые ответы остаются в таблице.</p>
       </div>
+      {_assign_panel(users, selected_login)}
       <div class="panel">
         <h2>Ответы пользователей</h2>
         {answers}
